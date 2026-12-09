@@ -69,6 +69,25 @@ class TestUploader(unittest.TestCase):
         self.assertFalse(uploader.upload_file(Path(self._tmp.name) / "nope.jpg", "owner/snapshots/nope.jpg"))
 
 
+    def test_signed_url_makes_relative_absolute(self):
+        def fake_post(url, headers=None, json=None, timeout=None):
+            return SimpleNamespace(
+                status_code=200,
+                json=lambda: {
+                    "signedURL": "/storage/v1/object/sign/event-media/owner/snapshots/a.jpg?token=x"
+                },
+            )
+
+        uploader = SupabaseStorageUploader(
+            "https://proj.supabase.co", "secret-key", "event-media", http_post=fake_post
+        )
+        signed = uploader.signed_url("owner/snapshots/a.jpg")
+        self.assertEqual(
+            signed,
+            "https://proj.supabase.co/storage/v1/object/sign/event-media/owner/snapshots/a.jpg?token=x",
+        )
+
+
 class TestUploadQueue(unittest.TestCase):
     def test_queue_drains_on_stop(self):
         uploaded = []
@@ -83,6 +102,23 @@ class TestUploadQueue(unittest.TestCase):
         queue.enqueue("events/owner/clips/b.mp4", "owner/clips/b.mp4")
         self.assertTrue(queue.stop(timeout=5.0))
         self.assertEqual(len(uploaded), 2)
+
+    def test_queue_deletes_local_file_after_successful_upload(self):
+        uploaded = []
+
+        class FakeUploader:
+            def upload_file(self, local_path, storage_key):
+                uploaded.append((str(local_path), storage_key))
+                return True
+
+        with tempfile.TemporaryDirectory() as tmp:
+            staged = Path(tmp) / "a.jpg"
+            staged.write_bytes(b"fake-jpeg")
+            queue = StorageUploadQueue(FakeUploader(), delete_after_upload=True)
+            queue.enqueue(staged, "owner/snapshots/a.jpg")
+            self.assertTrue(queue.stop(timeout=5.0))
+            self.assertEqual(len(uploaded), 1)
+            self.assertFalse(staged.exists())
 
 
 if __name__ == "__main__":

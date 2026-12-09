@@ -37,7 +37,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -221,7 +221,8 @@ def make_frame_service(state: AppState, user: User, pipeline: Any) -> FrameServi
         StorageUploadQueue(
             SupabaseStorageUploader(
                 state.supabase_url, state.service_role_key, state.storage_bucket
-            )
+            ),
+            delete_after_upload=True,
         )
         if state.supabase_url and state.service_role_key
         else None
@@ -547,9 +548,15 @@ def create_app(
                 raise HTTPException(status_code=502, detail="database clear failed; log kept")
 
         owner_dir.mkdir(parents=True, exist_ok=True)
-        (owner_dir / "events.jsonl").write_text("", encoding="utf-8")
-        with open(owner_dir / "events.csv", "w", newline="", encoding="utf-8") as handle:
-            csv.DictWriter(handle, fieldnames=CSV_FIELDS).writeheader()
+        if state.database_url:
+            # Database-primary mode: local log files should not exist; remove
+            # any legacy copies instead of recreating empty ones.
+            (owner_dir / "events.jsonl").unlink(missing_ok=True)
+            (owner_dir / "events.csv").unlink(missing_ok=True)
+        else:
+            (owner_dir / "events.jsonl").write_text("", encoding="utf-8")
+            with open(owner_dir / "events.csv", "w", newline="", encoding="utf-8") as handle:
+                csv.DictWriter(handle, fieldnames=CSV_FIELDS).writeheader()
 
         deleted_files = 0
         owner_resolved = owner_dir.resolve()
@@ -751,45 +758,73 @@ def create_app(
             raise HTTPException(status_code=403, detail="files are owner-only")
         owner_dir = state.owner_output_dir.resolve()
         target = (owner_dir / file_path).resolve()
-        if not target.is_relative_to(owner_dir) or not target.is_file():
+        if not target.is_relative_to(owner_dir):
             raise HTTPException(status_code=404, detail="file not found")
-        # Browser playback: ?stream=1 transcodes (older mp4v clips) to
-        # H.264 MP4 on the fly via ffmpeg when available; otherwise the
-        # original file is served as-is (new clips are recorded H.264-first).
-        if target.suffix.lower() == ".mp4" and request.query_params.get("stream") == "1":
+
+        want_stream = (
+            target.suffix.lower() == ".mp4" and request.query_params.get("stream") == "1"
+        )
+
+        def transcode_response(source: str, filename: str):
+            """Stream a transcoded H.264 MP4 from a path/URL, or None."""
             encoder = _ffmpeg_video_encoder()
             ffmpeg = shutil.which("ffmpeg")
-            if encoder and ffmpeg:
-                command = [
-                    ffmpeg, "-v", "error", "-i", str(target),
-                    "-an", "-c:v", encoder, "-preset", "veryfast", "-crf", "23",
-                    "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-                    "-f", "mp4", "-",
-                ]
-                proc = subprocess.Popen(
-                    command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-                )
-                if proc.stdout is not None:
+            if not encoder or not ffmpeg:
+                return None
+            command = [
+                ffmpeg, "-v", "error", "-i", source,
+                "-an", "-c:v", encoder, "-preset", "veryfast", "-crf", "23",
+                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                "-f", "mp4", "-",
+            ]
+            proc = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+            )
+            if proc.stdout is None:
+                return None
 
-                    def generate():
-                        try:
-                            while True:
-                                chunk = proc.stdout.read(64 * 1024)
-                                if not chunk:
-                                    break
-                                yield chunk
-                        finally:
-                            if proc.poll() is None:
-                                proc.terminate()
+            def generate():
+                try:
+                    while True:
+                        chunk = proc.stdout.read(64 * 1024)
+                        if not chunk:
+                            break
+                        yield chunk
+                finally:
+                    if proc.poll() is None:
+                        proc.terminate()
 
-                    return StreamingResponse(
-                        generate(),
-                        media_type="video/mp4",
-                        headers={
-                            "Content-Disposition": f'inline; filename="{target.name}"'
-                        },
-                    )
-        return FileResponse(target)
+            return StreamingResponse(
+                generate(),
+                media_type="video/mp4",
+                headers={"Content-Disposition": f'inline; filename="{filename}"'},
+            )
+
+        if target.is_file():
+            # Browser playback: ?stream=1 transcodes (older mp4v clips) to
+            # H.264 MP4 on the fly via ffmpeg when available; otherwise the
+            # original file is served as-is (new clips are recorded H.264-first).
+            if want_stream:
+                streamed = transcode_response(str(target), target.name)
+                if streamed is not None:
+                    return streamed
+            return FileResponse(target)
+
+        # Storage-only mode: the local staging file was deleted after upload,
+        # so serve the cloud copy (signed redirect, transcoding from the
+        # signed URL when streaming was requested).
+        if state.supabase_url and state.service_role_key:
+            storage_key = f"{state.owner_output_dir.name}/{Path(file_path).as_posix()}"
+            signed = SupabaseStorageUploader(
+                state.supabase_url, state.service_role_key, state.storage_bucket
+            ).signed_url(storage_key)
+            if signed:
+                if want_stream:
+                    streamed = transcode_response(signed, target.name)
+                    if streamed is not None:
+                        return streamed
+                return RedirectResponse(signed, status_code=307)
+        raise HTTPException(status_code=404, detail="file not found")
 
     @app.websocket("/ws/stream")
     async def stream(websocket: WebSocket) -> None:

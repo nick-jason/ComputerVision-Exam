@@ -89,6 +89,40 @@ class SupabaseStorageUploader:
         )
         return False
 
+    def signed_url(self, storage_key: str, expires_in: int = 3600) -> Optional[str]:
+        """Short-lived signed URL for a private object (playback redirect)."""
+        url = f"{self.base_url}/storage/v1/object/sign/{self.bucket}/{quote(storage_key, safe='/')}"
+        post = self._http_post
+        if post is None:
+            import requests
+
+            post = requests.post
+        try:
+            response = post(
+                url,
+                headers={**self._headers(), "Content-Type": "application/json"},
+                json={"expiresIn": int(expires_in)},
+                timeout=self.timeout,
+            )
+        except Exception as exc:
+            print(f"[storage] signed URL failed for {storage_key}: {exc}", file=sys.stderr, flush=True)
+            return None
+        status = int(getattr(response, "status_code", 0) or 0)
+        if not (200 <= status < 300):
+            print(f"[storage] signed URL failed for {storage_key}: HTTP {status}", file=sys.stderr, flush=True)
+            return None
+        try:
+            data = response.json()
+        except Exception:
+            return None
+        signed = data.get("signedURL") or data.get("signedUrl") or data.get("url")
+        if not signed:
+            return None
+        if signed.startswith("/"):
+            prefix = "" if signed.startswith("/storage/") else "/storage/v1"
+            signed = f"{self.base_url}{prefix}{signed}"
+        return signed
+
     def delete_objects(self, storage_keys: list[str]) -> bool:
         """Delete objects by key (Storage API bulk delete). Best-effort."""
         keys = [k for k in storage_keys if k]
@@ -120,8 +154,13 @@ class SupabaseStorageUploader:
 class StorageUploadQueue:
     """Daemon-thread queue so frame processing never waits on uploads."""
 
-    def __init__(self, uploader: SupabaseStorageUploader) -> None:
+    def __init__(
+        self, uploader: SupabaseStorageUploader, delete_after_upload: bool = False
+    ) -> None:
         self.uploader = uploader
+        # Storage-only mode: local files are transient staging, removed once
+        # their cloud copy is safely uploaded.
+        self.delete_after_upload = bool(delete_after_upload)
         self._queue: queue.Queue = queue.Queue()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -142,7 +181,9 @@ class StorageUploadQueue:
                 break
             local_path, storage_key = item
             try:
-                self.uploader.upload_file(local_path, storage_key)
+                uploaded = self.uploader.upload_file(local_path, storage_key)
+                if uploaded and self.delete_after_upload:
+                    Path(local_path).unlink(missing_ok=True)
             except Exception as exc:  # upload_file already logs; belt-and-braces
                 print(f"[storage] upload error {storage_key}: {exc}", file=sys.stderr, flush=True)
 

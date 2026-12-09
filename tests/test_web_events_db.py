@@ -132,8 +132,11 @@ class TestDbOnlyLogger(unittest.TestCase):
             self.assertFalse((Path(tmp) / "events.jsonl").exists())
             self.assertFalse((Path(tmp) / "events.csv").exists())
 
-    def test_db_failure_falls_back_to_local_files(self):
+    def test_db_failure_writes_no_local_files_in_db_only_mode(self):
+        attempts = []
+
         def failing_writer(payload):
+            attempts.append(payload)
             raise RuntimeError("db down")
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -141,9 +144,9 @@ class TestDbOnlyLogger(unittest.TestCase):
                 output_dir=tmp, enabled=True, db_writer=failing_writer, db_only=True
             )
             logger.log(_finished_event())
-            jsonl_text = (Path(tmp) / "events.jsonl").read_text(encoding="utf-8")
-            self.assertIn("phone_use", jsonl_text)
-            self.assertIn("phone_use", (Path(tmp) / "events.csv").read_text(encoding="utf-8"))
+            self.assertEqual(len(attempts), 1)  # DB was attempted...
+            self.assertFalse((Path(tmp) / "events.jsonl").exists())  # ...but nothing stored locally
+            self.assertFalse((Path(tmp) / "events.csv").exists())
 
 
 if __name__ == "__main__":

@@ -42,8 +42,8 @@ class EventLogger:
     ) -> None:
         self.enabled = bool(enabled)
         # Optional callable(payload_dict) for writing rows to a database
-        # (web Stage 2). With db_only=True the database is primary: local
-        # files are written only as a fallback when the DB insert fails.
+        # (web Stage 2). With db_only=True rows go to the database only --
+        # no local CSV/JSONL is written, even if an insert fails (logged).
         # Failures are logged, never raised into recording.
         self._db_writer = db_writer
         self._db_only = bool(db_only and db_writer is not None)
@@ -120,15 +120,16 @@ class EventLogger:
             "snapshot_path": record.snapshot_path,
             "clip_path": record.clip_path,
         }
-        saved_to_db = False
         if self._db_writer is not None:
             try:
                 self._db_writer(payload)
-                saved_to_db = True  # False only means duplicate/conflict: already in DB
-            except Exception as exc:  # never fatal: fall back to local files below
-                print(f"[logger] db writer failed (local log fallback): {exc}", file=sys.stderr, flush=True)
-        if saved_to_db and self._db_only:
-            return
+                # False only means duplicate/conflict: already in DB.
+            except Exception as exc:
+                print(f"[logger] db writer failed: {exc}", file=sys.stderr, flush=True)
+            if self._db_only:
+                # Database-primary mode: never store the row locally, even
+                # when the insert fails (the failure is logged above).
+                return
         with self._lock:
             self.output_dir.mkdir(parents=True, exist_ok=True)
             if not self.csv_path.exists():

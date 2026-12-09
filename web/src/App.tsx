@@ -7,6 +7,20 @@ import type { EventRow, FrameResult, User } from "./types";
 const CAPTURE_WIDTH = 640;
 const CAPTURE_INTERVAL_MS = 100; // ~10 fps uploads; server inference is the bottleneck
 const LOG_PAGE_SIZE = 25;
+const SIDEBAR_EVENTS = 8;
+
+type Page = "live" | "logs";
+// Hash routes so back/forward, refresh and bookmarks keep the current page.
+const pageFromHash = (): Page => (window.location.hash === "#/logs" ? "logs" : "live");
+
+// "phone_use+hand_to_body" -> "Phone use + Hand to body"
+function behaviorLabel(behavior: string): string {
+  return behavior
+    .split("+")
+    .map((part) => part.replace(/_/g, " "))
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" + ");
+}
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -26,7 +40,7 @@ export default function App() {
   const [eventsMsg, setEventsMsg] = useState<string | null>(null);
   const [cameraOn, setCameraOn] = useState(false);
   const [alertLog, setAlertLog] = useState<{ time: string; text: string }[]>([]);
-  const [page, setPage] = useState<"live" | "logs">("live");
+  const [page, setPage] = useState<Page>(pageFromHash);
   const [allEvents, setAllEvents] = useState<EventRow[]>([]);
   const [logSearch, setLogSearch] = useState("");
   const [behaviorFilter, setBehaviorFilter] = useState("all");
@@ -65,6 +79,12 @@ export default function App() {
       wsRef.current?.close();
       streamRef.current?.getTracks().forEach((track) => track.stop());
     };
+  }, []);
+
+  useEffect(() => {
+    const onHash = () => setPage(pageFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
   useEffect(() => {
@@ -116,14 +136,14 @@ export default function App() {
   function openSnapshot(row: EventRow): void {
     const url = fileUrl(row.snapshot_url);
     if (url) {
-      setViewer({ kind: "image", url, title: `Snapshot · ${row.behavior} · ${row.timestamp.replace("T", " ")}` });
+      setViewer({ kind: "image", url, title: `Snapshot · ${behaviorLabel(row.behavior)} · ${row.timestamp.replace("T", " ")}` });
     }
   }
 
   function openClip(row: EventRow): void {
     const url = streamFileUrl(row.clip_url);
     if (url) {
-      setViewer({ kind: "video", url, title: `Clip · ${row.behavior} · ${row.timestamp.replace("T", " ")}` });
+      setViewer({ kind: "video", url, title: `Clip · ${behaviorLabel(row.behavior)} · ${row.timestamp.replace("T", " ")}` });
     }
   }
 
@@ -307,7 +327,7 @@ export default function App() {
       if (data.alerts && data.alerts.length > 0) {
         beep();
         for (const alert of data.alerts) {
-          addLog(`ALERT ${alert.behavior} #${alert.track_id}`);
+          addLog(`${behaviorLabel(alert.behavior)} · #${alert.track_id}`);
         }
       }
     }
@@ -404,9 +424,10 @@ export default function App() {
     });
   }, [allEvents, logSearch, behaviorFilter]);
   const logPageCount = Math.max(1, Math.ceil(filteredEvents.length / LOG_PAGE_SIZE));
+  const currentLogPage = Math.min(logPage, logPageCount); // deletes can shrink the list under us
   const visibleEvents = filteredEvents.slice(
-    (logPage - 1) * LOG_PAGE_SIZE,
-    logPage * LOG_PAGE_SIZE,
+    (currentLogPage - 1) * LOG_PAGE_SIZE,
+    currentLogPage * LOG_PAGE_SIZE,
   );
 
   if (!authChecked) {
@@ -469,46 +490,37 @@ export default function App() {
   }
 
   const isOwner = user.role === "owner";
+  const view: Page = isOwner ? page : "live"; // showcase saves nothing, so it has no log page
   const alertsNow = latest?.alerts ?? [];
   const activeNow = latest?.active_events ?? [];
   const showAlertBadge = alertsNow.length > 0 || activeNow.length > 0;
-  const tagSummary = (latest?.people ?? [])
-    .filter((p) => p.tags)
-    .map((p) => `#${p.track_id ?? "?"} ${p.tags}`)
-    .join("  ·  ");
+  const taggedPeople = (latest?.people ?? []).filter((p) => p.tags);
+  const liveState = streaming ? (latest ? "live" : "connecting") : cameraOn ? "ready" : "idle";
+  const liveStateLabel = { live: "Live", connecting: "Connecting…", ready: "Camera on", idle: "Idle" }[liveState];
 
   return (
     <div className="page">
       <header className="topbar">
         <h1>LiveComputerVision</h1>
+        {isOwner && (
+          <nav className="navbar" aria-label="Pages">
+            <a href="#/live" className={view === "live" ? "nav-btn active" : "nav-btn"} aria-current={view === "live" ? "page" : undefined}>
+              Live
+            </a>
+            <a href="#/logs" className={view === "logs" ? "nav-btn active" : "nav-btn"} aria-current={view === "logs" ? "page" : undefined}>
+              Event log
+            </a>
+          </nav>
+        )}
         <div className="user-chip">
-          <span>
-            {user.username} ({user.role})
+          <span className="muted">
+            {user.username} · {user.role}
           </span>
-          <button type="button" onClick={handleLogout}>
+          <button type="button" className="secondary-btn" onClick={handleLogout}>
             Log out
           </button>
         </div>
       </header>
-
-      <nav className="navbar" aria-label="Pages">
-        <button
-          type="button"
-          className={page === "live" ? "nav-btn active" : "nav-btn"}
-          aria-current={page === "live" ? "page" : undefined}
-          onClick={() => setPage("live")}
-        >
-          Live
-        </button>
-        <button
-          type="button"
-          className={page === "logs" ? "nav-btn active" : "nav-btn"}
-          aria-current={page === "logs" ? "page" : undefined}
-          onClick={() => setPage("logs")}
-        >
-          Logs
-        </button>
-      </nav>
 
       {!isOwner && (
         <p className="banner">
@@ -516,192 +528,187 @@ export default function App() {
         </p>
       )}
 
-      <div className="layout" style={{ display: page === "live" ? "grid" : "none" }}>
+      <div className="layout" style={{ display: view === "live" ? "grid" : "none" }}>
         <div className="main-col">
-      <section className="stage">
-        <video
-          ref={videoRef}
-          muted
-          playsInline
-          style={{ transform: mirror ? "scaleX(-1)" : "none" }}
-        />
-        <canvas ref={canvasRef} width={640} height={480} />
-        <div className="badges">
-          {latest?.recording && <span className="badge rec">● REC</span>}
-          {showAlertBadge && <span className="badge alert">ALERT</span>}
-        </div>
-      </section>
+          <section className="stage">
+            <video
+              ref={videoRef}
+              muted
+              playsInline
+              style={{ transform: mirror ? "scaleX(-1)" : "none" }}
+            />
+            <canvas ref={canvasRef} width={640} height={480} />
+            <span className={`state-pill ${liveState}`}>{liveStateLabel}</span>
+            <div className="badges">
+              {latest?.recording && <span className="badge rec">● REC</span>}
+              {showAlertBadge && <span className="badge alert">ALERT</span>}
+            </div>
+            {!cameraOn && (
+              <div className="stage-empty">
+                <p>Camera is off</p>
+                <button type="button" onClick={startAnalysis}>
+                  Start analysis
+                </button>
+              </div>
+            )}
+          </section>
 
-      <section className="controls">
-        {!streaming ? (
-          <button type="button" onClick={startAnalysis}>
-            Start analysis
-          </button>
-        ) : (
-          <button type="button" onClick={stopAnalysis}>
-            Stop analysis
-          </button>
-        )}
-        <button type="button" className="danger-btn" disabled={!cameraOn} onClick={handleStopCamera}>
-          Stop camera
-        </button>
-        <label>
-          <input type="checkbox" checked={mirror} onChange={(e) => handleMirrorChange(e.target.checked)} />
-          Mirror selfie view
-        </label>
-        <label>
-          <input type="checkbox" checked={beepOn} onChange={(e) => handleBeepChange(e.target.checked)} />
-          Beep on alert
-        </label>
-      </section>
+          <section className="controls">
+            {!streaming ? (
+              <button type="button" onClick={startAnalysis}>
+                Start analysis
+              </button>
+            ) : (
+              <button type="button" onClick={stopAnalysis}>
+                Stop analysis
+              </button>
+            )}
+            <button type="button" className="secondary-btn" disabled={!cameraOn} onClick={handleStopCamera}>
+              Turn off camera
+            </button>
+            <span className="controls-spacer" />
+            <label>
+              <input type="checkbox" checked={mirror} onChange={(e) => handleMirrorChange(e.target.checked)} />
+              Mirror view
+            </label>
+            <label>
+              <input type="checkbox" checked={beepOn} onChange={(e) => handleBeepChange(e.target.checked)} />
+              Beep on alert
+            </label>
+          </section>
 
-      {status && <p className="status">{status}</p>}
-      {latest && (
-        <p className="hud">
-          seq {latest.seq ?? "-"} · infer {latest.infer_ms?.toFixed(1) ?? "-"} ms · total{" "}
-          {latest.total_ms?.toFixed(1) ?? "-"} ms · people {latest.people?.length ?? 0}
-          {tagSummary ? ` · ${tagSummary}` : ""}
-        </p>
-      )}
-      {alertsNow.length > 0 && (
-        <p className="error">
-          ALERT: {alertsNow.map((a) => `${a.behavior} #${a.track_id}`).join(", ")}
-        </p>
-      )}
+          <p className="status" aria-live="polite">{status}</p>
+          {alertsNow.length > 0 && (
+            <p className="alert-line" role="alert">
+              Alert: {alertsNow.map((a) => `${behaviorLabel(a.behavior)} (#${a.track_id})`).join(", ")}
+            </p>
+          )}
+          {latest && (
+            <div className="stats" title={`Frame ${latest.seq ?? "-"}`}>
+              <span className="stat">
+                <b>{latest.people?.length ?? 0}</b> people
+              </span>
+              <span className="stat">
+                <b>{latest.infer_ms?.toFixed(0) ?? "-"}</b> ms pose
+              </span>
+              <span className="stat">
+                <b>{latest.total_ms?.toFixed(0) ?? "-"}</b> ms total
+              </span>
+              {taggedPeople.map((p, index) => (
+                <span key={`${p.track_id}-${index}`} className="behavior-badge">
+                  #{p.track_id ?? "?"} {p.tags}
+                </span>
+              ))}
+            </div>
+          )}
 
-      <p className="muted small">
-        Camera frames are sent to the server for analysis
-        {isOwner ? "; event clips/snapshots are saved to your owner folder." : "; nothing is saved for the showcase account."}
-      </p>
-
+          <p className="muted small">
+            Camera frames are sent to the server for analysis
+            {isOwner ? "; event clips/snapshots are saved to your owner folder." : "; nothing is saved for the showcase account."}
+          </p>
         </div>
 
         <aside className="side-col">
-      {isOwner ? (
-        <>
-        <section className="events-panel">
-          <div className="events-head">
-            <div>
-              <h2>
-                Recent events <span className="live-dot" title="Auto-updates every 3 seconds">●</span>
-              </h2>
-              <span className="log-subtitle">
-                {events.length} saved · auto-updates every 3s
-              </span>
-            </div>
-            <span className="events-actions">
-              <button type="button" onClick={() => void loadEvents()}>
-                Refresh
-              </button>
-              <button
-                type="button"
-                className="danger-btn"
-                disabled={events.length === 0}
-                onClick={() => void handleClearOwnerLog()}
-              >
-                Delete permanently
-              </button>
-            </span>
-          </div>
-          {eventsMsg && <p className="error">{eventsMsg}</p>}
-          {events.length === 0 ? (
-            <p className="muted">No events yet. Start analysis and trigger a behavior (e.g. phone use for a few seconds).</p>
+          {isOwner ? (
+            <section className="events-panel">
+              <div className="events-head">
+                <div>
+                  <h2>
+                    Recent events <span className="live-dot" title="Auto-updates every 3 seconds">●</span>
+                  </h2>
+                  <span className="log-subtitle">Updates automatically</span>
+                </div>
+                <a className="link-btn" href="#/logs">
+                  View all →
+                </a>
+              </div>
+              {eventsMsg && <p className="error">{eventsMsg}</p>}
+              {events.length === 0 ? (
+                <p className="muted">No events yet. Start analysis and trigger a behavior (e.g. phone use for a few seconds).</p>
+              ) : (
+                <ul className="events-list">
+                  {events.slice(0, SIDEBAR_EVENTS).map((row, index) => (
+                    <li key={`${row.timestamp}-${row.behavior}-${index}`}>
+                      <div>
+                        <strong>{behaviorLabel(row.behavior)}</strong>
+                        <span className="muted small">
+                          {" "}
+                          #{row.track_id} · {row.duration_s.toFixed(1)}s
+                        </span>
+                        <div className="muted small">{row.timestamp.replace("T", " ")}</div>
+                      </div>
+                      <span className="event-links">
+                        {fileUrl(row.snapshot_url) && (
+                          <button type="button" className="link-btn" onClick={() => openSnapshot(row)}>
+                            Snapshot
+                          </button>
+                        )}
+                        {fileUrl(row.clip_url) && (
+                          <button type="button" className="link-btn" onClick={() => openClip(row)}>
+                            Clip
+                          </button>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
           ) : (
-            <ul className="events-list">
-              {events.map((row, index) => (
-                <li key={`${row.timestamp}-${row.behavior}-${index}`}>
-                  <span>
-                    {row.timestamp} · <strong>{row.behavior}</strong> · track #{row.track_id} ·{" "}
-                    {row.duration_s.toFixed(1)}s
-                  </span>
-                  <span className="event-links">
-                    {fileUrl(row.snapshot_url) && (
-                      <button type="button" className="link-btn" onClick={() => openSnapshot(row)}>
-                        snapshot
-                      </button>
-                    )}
-                    {fileUrl(row.clip_url) && (
-                      <button type="button" className="link-btn" onClick={() => openClip(row)}>
-                        clip
-                      </button>
-                    )}
-                    {row.id && (
-                      <button
-                        type="button"
-                        className="link-btn delete-btn"
-                        title="Permanently delete this log entry and its files"
-                        onClick={() => void handleDeleteOne(row)}
-                      >
-                        Delete
-                      </button>
-                    )}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            <section className="events-panel">
+              <div className="events-head">
+                <h2>Live session log</h2>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  disabled={alertLog.length === 0}
+                  onClick={() => setAlertLog([])}
+                >
+                  Clear
+                </button>
+              </div>
+              {alertLog.length === 0 ? (
+                <p className="muted">No alerts yet this session. Start analysis and trigger a behavior.</p>
+              ) : (
+                <ul className="events-list">
+                  {alertLog.map((entry, index) => (
+                    <li key={`${entry.time}-${index}`}>
+                      <span>
+                        {entry.time} · <strong>{entry.text}</strong>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="muted small">
+                Showcase is live-only — this log stays in your browser and nothing is saved on the server.
+              </p>
+            </section>
           )}
-        </section>
-        </>
-      ) : (
-        <section className="events-panel">
-          <div className="events-head">
-            <h2>Live session log</h2>
-            <button
-              type="button"
-              className="danger-btn"
-              disabled={alertLog.length === 0}
-              onClick={() => setAlertLog([])}
-            >
-              Clear log
-            </button>
-          </div>
-          {alertLog.length === 0 ? (
-            <p className="muted">No alerts yet this session. Start analysis and trigger a behavior.</p>
-          ) : (
-            <ul className="events-list">
-              {alertLog.map((entry, index) => (
-                <li key={`${entry.time}-${index}`}>
-                  <span>
-                    {entry.time} · <strong>{entry.text}</strong>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <p className="muted small">
-            Showcase is live-only — this log stays in your browser and nothing is saved on the server.
-          </p>
-        </section>
-      )}
         </aside>
       </div>
-      {isOwner ? (
+      {isOwner && (
         <section
           className="events-panel logs-page"
-          style={{ display: page === "logs" ? "block" : "none" }}
+          style={{ display: view === "logs" ? "block" : "none" }}
         >
           <div className="events-head">
             <div>
               <h2>
-                All events <span className="live-dot" title="Auto-updates every 3 seconds">●</span>
+                Event log <span className="live-dot" title="Auto-updates every 3 seconds">●</span>
               </h2>
               <span className="log-subtitle">
-                {filteredEvents.length} of {allEvents.length} saved events · auto-updates every 3s
+                {filteredEvents.length} of {allEvents.length} saved events · updates automatically
               </span>
             </div>
-            <span className="events-actions">
-              <button type="button" onClick={() => void loadAllEvents()}>
-                Refresh
-              </button>
-              <button
-                type="button"
-                className="danger-btn"
-                disabled={allEvents.length === 0}
-                onClick={() => void handleClearOwnerLog()}
-              >
-                Delete permanently
-              </button>
-            </span>
+            <button
+              type="button"
+              className="danger-btn"
+              disabled={allEvents.length === 0}
+              onClick={() => void handleClearOwnerLog()}
+            >
+              Delete all…
+            </button>
           </div>
           {eventsMsg && <p className="error">{eventsMsg}</p>}
           <div className="log-toolbar">
@@ -728,7 +735,7 @@ export default function App() {
                 <option value="all">All behaviors</option>
                 {behaviorOptions.map((behavior) => (
                   <option key={behavior} value={behavior}>
-                    {behavior}
+                    {behaviorLabel(behavior)}
                   </option>
                 ))}
               </select>
@@ -758,7 +765,7 @@ export default function App() {
                       <tr key={`${row.timestamp}-${row.behavior}-${index}`}>
                         <td className="log-time">{row.timestamp.replace("T", " ")}</td>
                         <td>
-                          <span className="behavior-badge">{row.behavior}</span>
+                          <span className="behavior-badge">{behaviorLabel(row.behavior)}</span>
                         </td>
                         <td>#{row.track_id}</td>
                         <td>{row.duration_s.toFixed(1)}s</td>
@@ -801,60 +808,26 @@ export default function App() {
               <div className="log-pagination">
                 <button
                   type="button"
-                  disabled={logPage <= 1}
-                  onClick={() => setLogPage((p) => Math.max(1, p - 1))}
+                  className="secondary-btn"
+                  disabled={currentLogPage <= 1}
+                  onClick={() => setLogPage(currentLogPage - 1)}
                 >
                   Previous
                 </button>
                 <span>
-                  Page {logPage} of {logPageCount}
+                  Page {currentLogPage} of {logPageCount}
                 </span>
                 <button
                   type="button"
-                  disabled={logPage >= logPageCount}
-                  onClick={() => setLogPage((p) => Math.min(logPageCount, p + 1))}
+                  className="secondary-btn"
+                  disabled={currentLogPage >= logPageCount}
+                  onClick={() => setLogPage(currentLogPage + 1)}
                 >
                   Next
                 </button>
               </div>
             </>
           )}
-        </section>
-      ) : (
-        <section
-          className="events-panel logs-page"
-          style={{ display: page === "logs" ? "block" : "none" }}
-        >
-          <div className="events-head">
-            <div>
-              <h2>Live session log</h2>
-              <span className="log-subtitle">{alertLog.length} entries this session · browser only</span>
-            </div>
-            <button
-              type="button"
-              className="danger-btn"
-              disabled={alertLog.length === 0}
-              onClick={() => setAlertLog([])}
-            >
-              Clear log
-            </button>
-          </div>
-          {alertLog.length === 0 ? (
-            <p className="muted">No alerts yet this session. Start analysis and trigger a behavior.</p>
-          ) : (
-            <ul className="events-list">
-              {alertLog.map((entry, index) => (
-                <li key={`${entry.time}-${index}`}>
-                  <span>
-                    {entry.time} · <strong>{entry.text}</strong>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <p className="muted small">
-            Saved server logs are owner-only. Showcase sessions are live-only — nothing is saved on the server.
-          </p>
         </section>
       )}
       {viewer && (

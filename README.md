@@ -108,32 +108,34 @@ nothing persisted, session time-capped by `web.showcase_session_max_s`).
 Frames are processed in memory and discarded; only owner event recordings
 are kept. One live session at a time (single GPU pipeline). The server uses
 the same latest-wins worker policy as the desktop app: under load, stale
-queued frames are dropped rather than processed late. The page layout puts
-the camera/controls on the left (Start analysis, Stop analysis, **Stop
-camera** — stops the camera tracks themselves) and the log on the right:
-owner **Recent events** (saved server log, Refresh + **Delete permanently**,
-which irreversibly deletes the DB rows, Storage objects, and the local
-snapshot/clip files they reference after a type-`DELETE` confirmation;
-auto-updates every 3s
-while logged in) or, for showcase, an in-browser live session log with
-**Clear log** (nothing saved server-side). A top navigation bar switches
-between the **Live** page and a **Logs** page: owner sees all saved events in
-a searchable/filterable, paginated table (snapshot thumbnails + in-page
-viewer for snapshots/clips; clips are transcoded to browser-playable H.264
-on serve when `ffmpeg` is available on the server, and new clips are
-recorded H.264-first; Delete permanently),
-while showcase sees its in-browser session log. Inactive pages stay mounted
+queued frames are dropped rather than processed late. A sticky header holds
+the title, page tabs and **Log out**. The **Live** page shows the camera
+with a status pill (Idle / Connecting… / Live), REC/ALERT badges and
+stat chips, plus controls (Start/Stop analysis, **Turn off camera** — stops
+the camera tracks themselves, Mirror view, Beep on alert). On the right:
+owner **Recent events** (last 8 saved events, auto-updates every 3s,
+snapshot/clip viewer, **View all →**) or, for showcase, an in-browser live
+session log with **Clear** (nothing saved server-side). Owners also get an
+**Event log** page (`#/logs`; tabs are URL hashes, so back/forward and
+refresh keep the page): a searchable/filterable, paginated table with
+snapshot thumbnails, an in-page viewer for snapshots/clips (clips are
+transcoded to browser-playable H.264 on serve when `ffmpeg` is available on
+the server, and new clips are recorded H.264-first), per-row **Delete**, and
+**Delete all…**, which irreversibly deletes the DB rows, Storage objects and
+the local snapshot/clip files they reference after a type-`DELETE`
+confirmation. Showcase has no saved-log page. Inactive pages stay mounted
 (hidden), so analysis keeps running while you view logs. The desktop
 `app.py` is unchanged.
 
 ### Supabase (optional cloud database + storage)
 
 With Supabase configured, the same server uses Postgres for accounts/sessions
-and as the primary store for event log rows (local CSV/JSONL are written only
-if a database insert fails), and uploads snapshot/clip copies to a private
-Storage bucket — local media files remain the playback source, so uploads
-never block analysis. Without it, everything below falls back to SQLite +
-local files.
+and event log rows (database-only; no local CSV/JSONL), and snapshot/clip
+files are transient local staging only — uploaded asynchronously to a private
+Storage bucket and deleted locally after a successful upload, with playback
+served from the bucket (signed redirect / transcoded stream). Uploads never
+block analysis, and a failed upload leaves the local file in place. Without
+Supabase, everything falls back to SQLite + local files.
 
 1. Create a Supabase project and a **private** bucket named `event-media`.
 2. In the dashboard **SQL Editor**, run [`supabase/schema.sql`](supabase/schema.sql)
@@ -149,7 +151,7 @@ local files.
 5. Rollback anytime: unset `SUPABASE_DATABASE_URL` (and restart) → SQLite auth
    + local files again.
 
-**Delete permanently** (owner, all rows; type-`DELETE` confirmed) — or the
+**Delete all…** (owner, all rows; type-`DELETE` confirmed) — or the
 per-row **Delete** buttons — deletes DB event rows, their Storage objects,
 and the referenced local snapshot/clip files.
 The browser never talks to
@@ -243,7 +245,7 @@ updating the GPU driver/TensorRT.
 | Wrong camera rotation/mirror | The preview is unmirrored by design; mirroring is a display option for later |
 | Web page at `http://127.0.0.1:8000` is 404 / a JSON hint | In dev the backend on `:8000` is API-only — open the frontend at `http://localhost:5173` (`npm run dev` in `web/`). For single-origin serving, `npm run build` in `web/`, then restart `python server.py` |
 | Web analysis delayed/lagging | First connection per server run shows "Loading models…" (model load + first inference). After that, latest-wins dropping keeps analysis current instead of backlogging; check the HUD `infer` (pose) vs `total` (pose+detector+face). If steady `total` is high, restart the backend after changing one of: `cudnn_benchmark: true` (slower startup, faster steady), higher `detect_every_n`, or `--imgsz`/config `imgsz: 480` |
-| Web event log empty or not updating | Only the **owner** account has a saved server log; rows are written when events finish/coalesce and the panel polls every 3s. Showcase shows a browser-only live log and saves nothing. **Delete permanently** (all rows) or per-row **Delete** (owner) irreversibly deletes saved row(s) plus their Storage copies and local snapshot/clip files |
+| Web event log empty or not updating | Only the **owner** account has a saved server log; rows are written when events finish/coalesce and the panel polls every 3s. Showcase shows a browser-only live log and saves nothing. **Delete all…** on the Event log page (all rows) or per-row **Delete** (owner) irreversibly deletes saved row(s) plus their Storage copies and local snapshot/clip files |
 | Clip opens in the viewer but shows a black player | The clip is an older MPEG-4 (mp4v) recording, which browsers can't decode. Install `ffmpeg` on the server PC so clips transcode to H.264 on serve (restart backend), or use **Download original** in the viewer and play it in VLC. New recordings prefer H.264 automatically |
 | Quick-login buttons missing | They're only shown when the backend was started with `LCV_ALLOW_QUICK_LOGIN=true` in `.env` (restart backend after changing it). Never enable it on an internet-exposed server |
 | Supabase: login/events fall back to local files, uploads fail | Check the backend terminal logs (`[events-db]` / `[storage]` lines). Usual causes: `SUPABASE_DATABASE_URL` unreachable (use the Session pooler URI; URL-encode special password chars), `supabase/schema.sql` not run yet, or the **publishable/anon** key used instead of the secret/service-role key. Local SQLite/files keep working meanwhile |
