@@ -12,10 +12,11 @@ tags; **M4 done** — event state machine (onset/release/cooldown), CSV/JSONL
 event log, snapshots + pre/post-roll clips, `REC`/`ALERT` HUD, beep/webhook
 alerts. Simultaneous alerts for one track share one snapshot/clip and merge
 into a single log row (e.g. `hand_to_body+phone_use`) instead of duplicating
-files. Remaining work is threshold tuning and performance optimization — see
-[`OPTIMIZATION_PLAN.md`](OPTIMIZATION_PLAN.md): a single inference worker
-handles pose + phone detector + face per frame, with fast-start defaults so
-the window opens immediately ("warming up..." until the first pose result).
+files. Performance optimization is deferred by decision — the current version
+is frozen and [`OPTIMIZATION_PLAN.md`](OPTIMIZATION_PLAN.md) is kept as
+documentation only (a single inference worker handles pose + phone detector +
+face per frame, with fast-start defaults so the window opens immediately
+("warming up..." until the first pose result)).
 
 ---
 
@@ -113,9 +114,11 @@ Performance toggles (under `inference:`):
   the camera window opens immediately ("warming up..." in the HUD until the
   first pose result lands).
 
-### Fast startup: TensorRT engines (recommended on NVIDIA)
+### Optional future: TensorRT engines (deferred — not built in the frozen version)
 
-One-time build (a few minutes per model; installs `tensorrt`/`onnx` on first use):
+These engines are intentionally **not** built in the current version (the build
+downloads `tensorrt`/`onnx` into `venv\` and adds ~20–30 MB of `.engine` files).
+If revisited later, the one-time build (a few minutes per model) is:
 
 ```powershell
 python tools/export_engines.py

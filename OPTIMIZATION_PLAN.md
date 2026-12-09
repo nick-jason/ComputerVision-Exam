@@ -1,6 +1,6 @@
 # Optimization Plan — LiveComputerVision
 
-Date: 2026-12-08 · Status: **plan only — not yet implemented**
+Date: 2026-12-08 · Status: **O1/O2 implemented; O3+ deferred by user decision (2026-12-09) — current version frozen, this plan kept as documentation**
 Rule for execution: the assistant edits code and hands over terminal commands;
 the user runs them in the venv and pastes results back. No change is kept
 unless its benchmark row improves without breaking the behavior checklist.
@@ -102,7 +102,7 @@ checklist accuracy visually unchanged. Rollback = config points back to `.pt`.
 
 ## 7. Verification checklist (every phase)
 
-Unit: `python -m unittest discover -s tests -v` (22 tests).
+Unit: `python -m unittest discover -s tests -v` (40 tests, last verified passing).
 Live (working camera): head shake → `HEAD`; walk/move → `BODY`; hand to chest
 1 s → `HAND`; phone in hand near face 2 s → `PHONE`; talk to camera → `TALK`;
 two people side-on facing each other → `INTERACT`. Plus the phase's benchmark
@@ -147,3 +147,4 @@ To fill (run in venv, paste output back):
 | O2 pipeline worker live run (2026-12-08 log) | Display steady ~15 FPS (no detector-induced drops), pose infer mostly 21–72 ms after catch-up; **but first pipeline result took ~92 s** (unwarmed `track()` + 960px detector autotune inside the worker). Fix attempted: warm up everything upfront — **rejected by user**: serial warmups made launch-to-detection several minutes. |
 | Startup mitigation (default now) | `cudnn_benchmark: false` + `warmup: false`: window opens after model load (~15 s), HUD shows `warming up...`, first pose result pays heuristic kernel load in the worker (expected tens of seconds, not minutes). Steady inference slower (~100 ms FP16 static) — async display stays at camera rate regardless. |
 | O3 fast path | Export pose+detector to ONNX FP16 (no cuDNN autotune; precision baked into artifact, `quantize` auto-disabled for `.onnx/.engine` weights in code). TensorRT remains the later alternative. |
+| Decision (2026-12-09) | User chose to stay on the current version (.pt FP16, `cudnn_benchmark: false`, `warmup: false`, single pipeline worker). TensorRT engines not built (extra venv/download storage); O3/O4 and the remaining O0 benchmarks are deferred until revisited. This plan is kept for documentation only — no further optimisation work planned. |
