@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.env
+models/
+events/
+*.log
+.venv/
+venv/
+runs/
