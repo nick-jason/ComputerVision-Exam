@@ -1,282 +1,449 @@
 # LiveComputerVision
 
-Webcam pose estimation with **YOLO26n-pose**, built milestone by milestone from
-[`live-computer-vision-yolo26n-pose-plan.md`](https://github.com/ultralytics/ultralytics).
+Real-time behavior detection from a webcam. It finds people with
+**YOLO26n-pose**, tracks them, and flags what they are doing: moving,
+using a phone, talking, sleeping, walking and more. When a behavior starts,
+it can save a snapshot and a short video clip, log the event, and beep or
+send a message.
 
-**Current status: M0–M4 complete and user-verified on live camera.** M1 pose
-overlay + HUD (FP16 `quantize=16`, async inference); **M2 done** (head/body
-motion, hand-to-body — sustained-motion rules; **sleeping/walking done**
-(`SLEEP` = sustained lying/head-down stillness heuristic, `WALK` = sustained
-translation+gait); **M3 done** — phone-use (`P`,
-detector box associated to head/torso/wrist), talking (`T`, adaptive
-mouth-cycle heuristic on face landmarks), and two-person interaction (`I`)
-tags; **M4 done** — event state machine (onset/release/cooldown), CSV/JSONL
-event log, snapshots + pre/post-roll clips, `REC`/`ALERT` HUD, beep/webhook
-alerts. Simultaneous alerts for one track share one snapshot/clip and merge
-into a single log row (e.g. `hand_to_body+phone_use`) instead of duplicating
-files. A hosted web version (FastAPI + React, two accounts) also works locally
-— see **Web version** below. Performance optimization is deferred by decision — the current version
-is frozen and [`OPTIMIZATION_PLAN.md`](OPTIMIZATION_PLAN.md) is kept as
-documentation only (a single inference worker handles pose + phone detector +
-face per frame, with fast-start defaults so the window opens immediately
-("warming up..." until the first pose result)).
+There are two ways to use it:
+
+| | **Desktop app** (`app.py`) | **Web app** (`server.py` + `web/`) |
+|---|---|---|
+| Camera | Webcam or video file on this PC | Webcam in the browser |
+| Display | OpenCV window | Web page with a live overlay and event log |
+| Accounts | None | `owner` (saves events) and `showcase` (live demo only) |
+| Saves to | `events/` | `events/owner/`, or Supabase if configured |
+
+Both use the same models, behavior rules and event logic.
 
 ---
 
-## Requirements
+## Contents
 
-- Windows, Python 3.13
-- Project virtual environment in `venv\` (created from standalone Python 3.13.3;
-  Anaconda/site packages are **not** visible inside it)
-- Webcam
-- NVIDIA GPU optional; CUDA is used automatically when available, otherwise CPU
+1. [What it detects](#what-it-detects)
+2. [Install](#install)
+3. [Desktop app](#desktop-app)
+4. [Web app](#web-app)
+5. [Events and recordings](#events-and-recordings)
+6. [Configuration](#configuration)
+7. [Tests](#tests)
+8. [Troubleshooting](#troubleshooting)
+9. [Project layout](#project-layout)
+10. [Project status](#project-status)
 
-## M0 — install
+---
 
-Activate the venv in every new PowerShell session (or call
-`.\venv\Scripts\python.exe` directly instead of `python`):
+## What it detects
+
+Each tag appears next to the person's track ID once the behavior has lasted
+long enough. All thresholds are in [`config.yaml`](config.yaml) under `thresholds:`.
+
+| Tag | Event name | What triggers it |
+|---|---|---|
+| `HEAD` | `head_motion` | Head moving or turning, sustained ≥0.8 s |
+| `BODY` | `body_motion` | Body moving, sustained ≥0.8 s |
+| `HAND` | `hand_to_body` | A wrist held close to the torso for ≥1 s |
+| `PHONE` | `phone_use` | A detected phone near the hand or head for ≥1.5 s |
+| `TALK` | `talking` | The mouth repeatedly opening and closing (face landmarks) |
+| `INTERACT` | `interaction` | Two people close together and facing each other for ≥1 s |
+| `SLEEP` | `sleeping` | Lying down or head down and still for several seconds |
+| `WALK` | `walking` | Moving across the frame with a walking gait |
+
+When several behaviors start together for the same person, they share one
+snapshot and clip and are logged as one row, for example `hand_to_body+phone_use`.
+
+---
+
+## Install
+
+**You need:** Windows, Python 3.13 and a webcam. An NVIDIA GPU is optional;
+CUDA is used automatically when available, otherwise the CPU.
+
+The project uses its own virtual environment in `venv\`. Activate it in every
+new PowerShell window, or call `.\venv\Scripts\python.exe` instead of `python`.
 
 ```powershell
 cd "C:\Users\VICTUS\Documents\Main\Learning AI\LiveComputerVision"
 .\venv\Scripts\Activate.ps1
-python --version   # should print Python 3.13.3 from .\venv\Scripts\python.exe
+python --version          # should be 3.13.x from .\venv\Scripts\python.exe
 
+# PyTorch with CUDA 12.8, then everything else at the tested versions
 python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
-python -m pip install ultralytics mediapipe opencv-contrib-python pyyaml python-dotenv
+python -m pip install -r requirements.txt
 
+# check that the GPU is visible (prints True and the GPU name)
 python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.cuda.get_device_name(0))"
-
-# record exact versions used by this project
-python -m pip freeze > requirements.txt
 ```
 
-> Tip: `where python` should list `...\LiveComputerVision\venv\Scripts\python.exe`
-> first after activation. If it shows `anaconda3\python.exe`, the venv is not
-> active and installs/imports will go to the wrong environment.
+> If `where python` lists `anaconda3\python.exe` first, the venv is not
+> active and packages will go to the wrong place.
 
-Weights download automatically into `models/` on first run:
+### Model files
 
-- `yolo26n-pose.pt` (pose, used now)
-- `yolo26n.pt` (cell-phone detection, used in M3)
-- `face_landmarker.task` (MediaPipe face landmarks, used in M3)
+All models live in `models/`:
 
-## M1 — run
+| File | Used for | How to get it |
+|---|---|---|
+| `yolo26n-pose.pt` | People and skeletons | Downloaded automatically on first run |
+| `yolo26n.pt` | Phone detection | Downloaded automatically on first run |
+| `face_landmarker.task` | Talking (mouth landmarks) | **Download it yourself** (below) |
 
 ```powershell
-python app.py                    # webcam 0, CUDA if available
-python app.py --device cpu       # force CPU
-python app.py --source clip.mp4  # run on a recorded video instead
-python app.py --max-frames 100 --headless   # smoke test without a window
+Invoke-WebRequest https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task -OutFile models\face_landmarker.task
 ```
 
-Controls: **Q** or **Esc** quits. Clicking the window's close button also exits.
+If the phone or face model is missing, the app still runs; only `PHONE` or
+`TALK` is turned off, and a message says why.
 
-What you should see:
+---
 
-- green bounding boxes with `#<track_id> <confidence>` labels
-- a 17-keypoint skeleton (blue = left side, red = right side)
-- a yellow `cell phone 0.xx` box whenever the phone detector sees a phone
-  (M3; shown even before/without the `PHONE` behavior tag firing)
-- behavior tags next to each track: `HEAD`/`BODY` motion (M2), `HAND` to body
-  (M2), `PHONE`/`TALK` (M3), `INTERACT` pairs (M3), `SLEEP`/`WALK` posture
-  rules (sustained lying/head-down stillness; sustained translation+gait)
-- `REC` and `ALERT` indicators plus a red/orange ring when an event is being
-  recorded or raised (M4)
-- a HUD with FPS, inference time, active device and person count
+## Desktop app
 
-### Useful flags
+```powershell
+python app.py                                # webcam 0, GPU if available
+python app.py --source clip.mp4              # a video file instead of the webcam
+python app.py --device cpu                   # force CPU
+python app.py --max-frames 100 --headless    # quick test without a window
+```
 
-| Flag | Meaning |
+**To quit,** press **Q** or **Esc**, or close the window.
+
+### What you see
+
+- A green box around each person, labelled `#<track id> <confidence>`
+  followed by any active tags.
+- A 17-point skeleton (blue = left side, red = right side).
+- A yellow `cell phone` box whenever the phone detector sees a phone, even
+  before `PHONE` fires. This helps when tuning phone detection.
+- A panel in the top-left with FPS, inference time, device, people count
+  and how many people have each tag.
+- `REC` while a clip is being saved, and `ALERT` when an event starts.
+- `warming up...` until the first result arrives. The window opens
+  straight away; the first result can take a few seconds to a minute.
+
+### Command-line options
+
+| Option | Meaning |
 |---|---|
+| `--source 0` / `--source file.mp4` | Camera number or video file |
+| `--device auto\|cuda\|cpu` | Choose GPU or CPU |
+| `--imgsz 480` | Model input size: lower is faster, higher is more accurate |
+| `--width` / `--height` | Requested camera resolution |
+| `--max-frames N` | Stop after N frames (0 = run until quit) |
+| `--headless` | No window |
+| `--profile` | Extra timing and debug info in the panel and console |
 | `--config PATH` | Use a different config file |
-| `--source 0` / `--source file.mp4` | Camera index or video file |
-| `--device auto\|cuda\|cpu` | Override device selection |
-| `--imgsz 480` | Lower = faster, higher = more accurate |
-| `--width/--height` | Requested capture resolution |
-| `--max-frames N` | Stop after N frames (0 = unlimited) |
-| `--headless` | No preview window |
-| `--profile` | Extra timing info in the HUD |
 
-## Web version (hosted)
+---
 
-The same pipeline/behaviors/events run behind a website: the browser captures
-the webcam, sends JPEG frames (~10 fps) over an authenticated WebSocket to
-`server.py` (FastAPI), and draws the returned skeleton/tags on a canvas
-overlay. Exactly **two accounts** exist (no sign-up): `owner` (full access;
-events/clips saved under `events/owner/`) and `showcase` (live-only demo —
-nothing persisted, session time-capped by `web.showcase_session_max_s`).
-Frames are processed in memory and discarded; only owner event recordings
-are kept. One live session at a time (single GPU pipeline). The server uses
-the same latest-wins worker policy as the desktop app: under load, stale
-queued frames are dropped rather than processed late. A sticky header holds
-the title, page tabs and **Log out**. The **Live** page shows the camera
-with a status pill (Idle / Connecting… / Live), REC/ALERT badges and
-stat chips, plus controls (Start/Stop analysis, **Turn off camera** — stops
-the camera tracks themselves, Mirror view, Beep on alert). On the right:
-owner **Recent events** (last 8 saved events, auto-updates every 3s,
-snapshot/clip viewer, **View all →**) or, for showcase, an in-browser live
-session log with **Clear** (nothing saved server-side). Owners also get an
-**Event log** page (`#/logs`; tabs are URL hashes, so back/forward and
-refresh keep the page): a searchable/filterable, paginated table with
-snapshot thumbnails, an in-page viewer for snapshots/clips (clips are
-transcoded to browser-playable H.264 on serve when `ffmpeg` is available on
-the server, and new clips are recorded H.264-first), per-row **Delete**, and
-**Delete all…**, which irreversibly deletes the DB rows, Storage objects and
-the local snapshot/clip files they reference after a type-`DELETE`
-confirmation. Showcase has no saved-log page. Inactive pages stay mounted
-(hidden), so analysis keeps running while you view logs. The desktop
-`app.py` is unchanged.
+## Web app
 
-### Supabase (optional cloud database + storage)
+The browser captures the webcam and sends frames (about 10 per second) to the
+server, which runs the same pipeline and sends back skeletons and tags to
+draw on top of the video. Frames are processed in memory and never stored;
+only the owner's event snapshots and clips are saved.
 
-With Supabase configured, the same server uses Postgres for accounts/sessions
-and event log rows (database-only; no local CSV/JSONL), and snapshot/clip
-files are transient local staging only — uploaded asynchronously to a private
-Storage bucket and deleted locally after a successful upload, with playback
-served from the bucket (signed redirect / transcoded stream). Uploads never
-block analysis, and a failed upload leaves the local file in place. Without
-Supabase, everything falls back to SQLite + local files.
+### Run it locally
 
-1. Create a Supabase project and a **private** bucket named `event-media`.
-2. In the dashboard **SQL Editor**, run [`supabase/schema.sql`](supabase/schema.sql)
-   (tables, indexes, RLS locked down, bucket).
-3. Set in the server `.env` (see `.env.example`): `SUPABASE_DATABASE_URL`
-   (Session pooler URI), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (the
-   **secret/service-role** key, never the publishable/anon key),
-   `SUPABASE_STORAGE_BUCKET=event-media`. Restart the backend — accounts
-   re-seed from `LCV_*` env vars on first Postgres start, so log in with your
-   `.env` passwords afterwards.
-4. Optional history import: `python tools/backfill_supabase.py --upload`
-   (imports `events/owner/events.jsonl`; safely re-runnable, duplicates skipped).
-5. Rollback anytime: unset `SUPABASE_DATABASE_URL` (and restart) → SQLite auth
-   + local files again.
-
-**Delete all…** (owner, all rows; type-`DELETE` confirmed) — or the
-per-row **Delete** buttons — deletes DB event rows, their Storage objects,
-and the referenced local snapshot/clip files.
-The browser never talks to
-Supabase directly — no Supabase keys in frontend code.
-
-Local development (two terminals; needs Node 18+ for the frontend):
+You need **Node 18+** for the frontend. Use two terminals:
 
 ```powershell
-# terminal 1 — backend (venv active)
+# Terminal 1: backend (venv active)
 python -m pip install -r requirements-web.txt
-Copy-Item .env.example .env   # then set LCV_OWNER_PASSWORD / LCV_SHOWCASE_PASSWORD in .env
-python server.py              # http://127.0.0.1:8000
+Copy-Item .env.example .env     # then set LCV_OWNER_PASSWORD and LCV_SHOWCASE_PASSWORD
+python server.py                # API on http://127.0.0.1:8000
 
-# terminal 2 — frontend
+# Terminal 2: frontend
 cd web
 npm install
-npm run dev                   # http://localhost:5173 (proxies /api + /ws to :8000)
+npm run dev                     # open http://localhost:5173
 ```
 
-Open `http://localhost:5173` and log in as `owner` or `showcase`
-(dev-default passwords are used with a warning if the `.env` values are unset).
-For local testing only, `LCV_ALLOW_QUICK_LOGIN=true` in `.env` (then restart
-the backend) enables one-click **Login as owner** / **Login as showcase**
-buttons; leave it off before any tunnel/internet exposure.
+Sign in as `owner` or `showcase`. If the passwords in `.env` are empty,
+development defaults are used and the server prints a warning.
 
-Single-origin production on your own PC (free hosting):
+For **local testing only**, add `LCV_ALLOW_QUICK_LOGIN=true` to `.env` and
+restart the backend to get one-click **Login as owner** / **Login as showcase**
+buttons. Turn it off before exposing the server to the internet.
+
+### Accounts
+
+| | `owner` | `showcase` |
+|---|---|---|
+| Live analysis | Yes | Yes, up to 5 minutes per session (`web.showcase_session_max_s`) |
+| Events saved | Yes, in `events/owner/` (or Supabase) | Never; only a log in the browser |
+| Event log page | Yes | No |
+
+There are exactly these two accounts, with no sign-up. Only one live
+session can run at a time, because both share one GPU pipeline.
+
+### Using the page
+
+- **Header:** the page tabs and **Log out**. The tabs are URLs (`#/live`,
+  `#/logs`), so the back button, refresh and bookmarks work.
+- **Live:** the camera with the skeleton overlay. The pill at the top-left
+  shows **Idle**, **Connecting…** or **Live**; `REC` and `ALERT` badges
+  appear at the top-right.
+  - **Start analysis** turns the camera on and starts sending frames.
+  - **Stop analysis** stops sending frames but leaves the camera on.
+  - **Turn off camera** stops the camera completely.
+  - **Mirror view** and **Beep on alert** are display options.
+  - Below the controls: people count, processing times and each person's tags.
+- **Recent events** (owner): the last 8 saved events, updating every 3
+  seconds. Open a snapshot or clip in place, or use **View all →**.
+- **Live session log** (showcase): alerts from this session, kept in the
+  browser only.
+- **Event log** (owner): every saved event, with search, a behavior filter,
+  pages, snapshot thumbnails and a clip player.
+  - **Delete** removes one event. **Delete all…** removes every event after
+    you type `DELETE` to confirm.
+  - Both remove the database rows, the cloud copies and the local
+    snapshot and clip files, and **cannot be undone**.
+
+Analysis keeps running while you look at the Event log page.
+
+### Put it online (free, from your own PC)
 
 ```powershell
 cd web
-npm run build                 # writes web/dist
+npm run build                    # builds the page into web/dist
 cd ..
-python server.py              # backend now serves web/dist itself
-cloudflared tunnel --url http://127.0.0.1:8000   # free HTTPS/WSS exposure, keep the PC awake
+python server.py                 # now serves the page and the API on :8000
+cloudflared tunnel --url http://127.0.0.1:8000   # free HTTPS link; keep the PC awake
 ```
 
-Hosting the frontend separately (e.g. Cloudflare Pages) also works: set
-`VITE_API_BASE_URL` (backend HTTPS URL) and `VITE_WS_URL` (`wss://.../ws/stream`)
-at frontend build time, plus `LCV_CORS_ORIGINS=<frontend origin>`,
-`LCV_COOKIE_SAMESITE=None`, `LCV_COOKIE_SECURE=true` on the backend.
-Camera access requires HTTPS (or `localhost`).
+The browser only allows camera access over HTTPS (or on `localhost`).
+
+To host the frontend somewhere else, such as Cloudflare Pages, set these when
+you build the frontend:
+- `VITE_API_BASE_URL`: the backend's HTTPS URL
+- `VITE_WS_URL`: `wss://<backend>/ws/stream`
+
+And set these on the backend:
+- `LCV_CORS_ORIGINS=<frontend origin>`
+- `LCV_COOKIE_SAMESITE=None`
+- `LCV_COOKIE_SECURE=true`
+
+### Optional: Supabase (cloud database and storage)
+
+Without Supabase, the web app keeps accounts in `data/auth.db` (SQLite) and
+events in local files. With it:
+- Accounts, sessions and the event log are stored in Supabase Postgres.
+- Snapshots and clips are uploaded to a private Storage bucket and played
+  back from there.
+- Local media files are only temporary: each is deleted once its upload
+  succeeds.
+- Uploads never slow down analysis, and a file whose upload fails stays on
+  disk.
+
+The browser never talks to Supabase directly, and no Supabase keys are in
+the frontend.
+
+1. Create a Supabase project and a **private** bucket named `event-media`.
+2. In the dashboard's **SQL Editor**, run [`supabase/schema.sql`](supabase/schema.sql) once.
+3. In `.env`, set:
+   - `SUPABASE_DATABASE_URL`: the **Session pooler** connection string
+   - `SUPABASE_URL`
+   - `SUPABASE_SERVICE_ROLE_KEY`: the **secret / service-role** key, never the
+     publishable/anon key
+   - `SUPABASE_STORAGE_BUCKET=event-media`
+4. Restart the backend. The accounts are re-created from the `LCV_*`
+   values in `.env`, so sign in with those passwords.
+5. Optional: import earlier events with `python tools/backfill_supabase.py --upload`.
+   It is safe to run more than once; duplicates are skipped.
+
+To go back to local storage, clear `SUPABASE_DATABASE_URL` in `.env` and restart.
+
+---
+
+## Events and recordings
+
+An event **starts** once a behavior has lasted for its onset time
+(`events.onset_s`). It **ends** when the behavior has been gone for
+`release_s`. After an event ends, the same behavior can't start a new event
+for that person until `cooldown_s` has passed.
+
+When an event starts:
+
+- **Snapshot:** the current frame is saved as a JPG.
+- **Clip:** an MP4 is saved covering 5 s before to 3 s after the event
+  (`pre_roll_s`, `post_roll_s`). Clips are recorded as H.264 when the system
+  supports it, otherwise MPEG-4.
+- **Log:** a row is written to `events.csv` and `events.jsonl` when the event ends.
+- **Alert:** a beep, plus optional Telegram or Discord messages. To turn
+  those on, set `alerts.telegram` / `alerts.discord` to `true` in
+  `config.yaml` and put `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and
+  `DISCORD_WEBHOOK_URL` in `.env`.
+
+| | Desktop app | Web app (owner) |
+|---|---|---|
+| Log | `events/events.csv`, `events/events.jsonl` | `events/owner/`, or the Supabase database |
+| Snapshots | `events/snapshots/` | `events/owner/`, or Supabase Storage |
+| Clips | `events/clips/` | `events/owner/`, or Supabase Storage |
+
+Log columns: `timestamp, track_id, behavior, confidence, duration_s, bbox, snapshot_path, clip_path`.
+
+---
 
 ## Configuration
 
-Everything in `config.yaml`. All milestone sections are active; edit and
-restart the app (config is loaded at startup).
+Everything is in [`config.yaml`](config.yaml). It is read once at startup,
+so restart the app after editing it.
 
-Performance toggles (under `inference:`):
+| Section | What it controls |
+|---|---|
+| `camera` | Camera number, resolution and FPS |
+| `inference` | Device, model files and sizes, confidence levels, speed settings |
+| `tracking` | Tracker and how much history is kept per person |
+| `display` | Desktop window: show IDs, keypoints and the info panel |
+| `thresholds` | Sensitivity and timing for every behavior rule |
+| `events` | Onset, release and cooldown times per behavior |
+| `recording` | Snapshots, clips, pre/post-roll, output folder |
+| `alerts` | Beep, Telegram, Discord |
+| `web` | Web app only: showcase time limit, login lifetime, data folder, CORS |
 
-- `quantize: 16` — FP16 inference on CUDA (auto-disabled on CPU). Use `32` or
-  `null` for full FP32 precision at lower speed. (Legacy `half: true/false`
-  config keys are still accepted.)
-- `async: true` — pose inference runs on a worker thread (latest-wins queue of
-  1); the display loop never waits for inference and draws the most recent
-  completed detections. The HUD shows the pose sequence number it is drawing
-  and how many frames stale it is. Set `false` to run inference synchronously
-  in the main loop (useful for A/B timing).
-- `cudnn_benchmark: false` (default) — fast startup, slower steady inference.
-  Set `true` for a ~1 min autotune on first use in exchange for faster steady
-  state (useful for long sessions). Upfront `warmup` is also off by default so
-  the camera window opens immediately ("warming up..." in the HUD until the
-  first pose result lands).
+### Speed settings (`inference:`)
 
-### Optional future: TensorRT engines (deferred — not built in the frozen version)
+| Setting | Default | Effect |
+|---|---|---|
+| `quantize` | `16` | Half precision (FP16) on the GPU: about 4× faster. Use `32` for full precision. Ignored on CPU. |
+| `async` | `true` | Models run on a background thread, so the window never waits for them. |
+| `cudnn_benchmark` | `false` | `false` starts fast. `true` spends about a minute tuning on startup, then runs faster; worth it for long sessions. |
+| `warmup` | `false` | `true` warms the models up before the window opens, which delays opening it. |
+| `imgsz` / `detect_imgsz` | `640` / `960` | Model input sizes for people and phones. Lower is faster but less accurate. |
+| `detect_every_n` | `2` | Run the phone detector every N frames. |
+| `face_hz` / `max_face_tracks` | `15` / `2` | How often, and for how many people, the face model runs. |
 
-These engines are intentionally **not** built in the current version (the build
-downloads `tensorrt`/`onnx` into `venv\` and adds ~20–30 MB of `.engine` files).
-If revisited later, the one-time build (a few minutes per model) is:
+### Optional: TensorRT engines for faster startup
+
+Prebuilt TensorRT engines skip the slow GPU tuning at startup and speed up
+inference. This is **optional and not set up by default**, because it
+installs about 3.5 GB of packages (`tensorrt`, `onnx`, `onnxruntime-gpu`), and
+each engine file is about 65 MB.
 
 ```powershell
-python tools/export_engines.py
+python tools/export_engines.py               # one-time, a few minutes per model
+python tools/export_engines.py --only pose   # or just one model
 ```
 
-This writes `models/yolo26n-pose-640.engine` and `models/yolo26n-960.engine`.
-`app.py` uses them automatically on CUDA when the size matches `imgsz` /
-`detect_imgsz`, and falls back to `.pt` if an engine fails to load. Delete
-the `.engine` files to go back. Rebuild after changing those sizes or
-updating the GPU driver/TensorRT.
+This creates `models/yolo26n-pose-640.engine` and `models/yolo26n-960.engine`.
+Both apps use them automatically on the GPU when their size matches `imgsz` /
+`detect_imgsz`. If an engine can't be loaded, the `.pt` model is used instead.
+
+- **To stop using them:** delete the `.engine` files.
+- **Rebuild them** after changing those sizes or updating the GPU driver.
+
+Performance notes and measurements are in [`OPTIMIZATION_PLAN.md`](OPTIMIZATION_PLAN.md).
+
+---
+
+## Tests
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+The tests use made-up keypoints and fake models, so they don't need a camera,
+a GPU or model files. They cover geometry, every behavior rule, events,
+logging and recording, the inference pipeline, and the web server, login and
+storage.
+
+---
 
 ## Troubleshooting
 
-| Symptom | Fix |
+### Setup
+
+| Problem | Fix |
 |---|---|
-| `ModuleNotFoundError: No module named 'cv2'` (or `torch`/`ultralytics`) | The venv is not active — run `.\venv\Scripts\Activate.ps1`, verify with `where python`, or use `.\venv\Scripts\python.exe app.py` |
-| `OMP: Error #15 ... libiomp5md.dll already initialized` | Duplicate OpenMP runtime (seen under Anaconda Python, not expected in `venv\`). Workaround for that shell only: `$env:KMP_DUPLICATE_LIB_OK="TRUE"` before running Python |
-| `Could not open camera index 0` | Close Zoom/Teams/browser tabs using the camera; check Windows Settings → Privacy → Camera; or try `--source 1` |
-| Preview stuck at ~1 FPS, `people 0`, frames black | Camera is delivering black frames (`mean 0`): remove the privacy cover/shutter, allow camera access in Windows Settings → Privacy → Camera, close other camera apps, and add light — auto-exposure in darkness can also drop a webcam to very low FPS |
-| First launch takes minutes before the first frame | CUDA/cuDNN autotuning on first inference in a new process. Default `inference.cudnn_benchmark: false` avoids the long autotune (steady inference is a bit slower); set it to `true` for a ~1 min autotune and faster steady state on long sessions. Exporting ONNX weights avoids autotune entirely (see `OPTIMIZATION_PLAN.md` O3) |
-| Slow on CPU / low FPS | `python app.py --device cpu --imgsz 480`; close other GPU apps |
-| `CUDA out of memory` | `--imgsz 480` or `--device cpu` (nano models need little VRAM) |
-| Weights download fails | Check internet; ultralytics fetches from GitHub releases |
-| Wrong camera rotation/mirror | The preview is unmirrored by design; mirroring is a display option for later |
-| Web page at `http://127.0.0.1:8000` is 404 / a JSON hint | In dev the backend on `:8000` is API-only — open the frontend at `http://localhost:5173` (`npm run dev` in `web/`). For single-origin serving, `npm run build` in `web/`, then restart `python server.py` |
-| Web analysis delayed/lagging | First connection per server run shows "Loading models…" (model load + first inference). After that, latest-wins dropping keeps analysis current instead of backlogging; check the HUD `infer` (pose) vs `total` (pose+detector+face). If steady `total` is high, restart the backend after changing one of: `cudnn_benchmark: true` (slower startup, faster steady), higher `detect_every_n`, or `--imgsz`/config `imgsz: 480` |
-| Web event log empty or not updating | Only the **owner** account has a saved server log; rows are written when events finish/coalesce and the panel polls every 3s. Showcase shows a browser-only live log and saves nothing. **Delete all…** on the Event log page (all rows) or per-row **Delete** (owner) irreversibly deletes saved row(s) plus their Storage copies and local snapshot/clip files |
-| Clip opens in the viewer but shows a black player | The clip is an older MPEG-4 (mp4v) recording, which browsers can't decode. Install `ffmpeg` on the server PC so clips transcode to H.264 on serve (restart backend), or use **Download original** in the viewer and play it in VLC. New recordings prefer H.264 automatically |
-| Quick-login buttons missing | They're only shown when the backend was started with `LCV_ALLOW_QUICK_LOGIN=true` in `.env` (restart backend after changing it). Never enable it on an internet-exposed server |
-| Supabase: login/events fall back to local files, uploads fail | Check the backend terminal logs (`[events-db]` / `[storage]` lines). Usual causes: `SUPABASE_DATABASE_URL` unreachable (use the Session pooler URI; URL-encode special password chars), `supabase/schema.sql` not run yet, or the **publishable/anon** key used instead of the secret/service-role key. Local SQLite/files keep working meanwhile |
+| `No module named 'cv2'` (or `torch`, `ultralytics`) | The venv isn't active. Run `.\venv\Scripts\Activate.ps1` and check with `where python`. |
+| `OMP: Error #15 ... libiomp5md.dll already initialized` | You're running Anaconda's Python instead of the venv's. Use the venv. As a one-off workaround: `$env:KMP_DUPLICATE_LIB_OK="TRUE"`. |
+| `face landmarks disabled` and no `TALK` tags | `models/face_landmarker.task` is missing. Download it (see [Model files](#model-files)). |
+| Model download fails | Check your internet connection. Ultralytics downloads models from GitHub. |
 
-## Layout
+### Camera
+
+| Problem | Fix |
+|---|---|
+| `Could not open camera index 0` | Close Zoom, Teams or browser tabs using the camera. Check Windows Settings → Privacy → Camera. Or try `--source 1`. |
+| Black picture, about 1 FPS, `people 0` | The camera is sending black frames. Open the privacy shutter, allow camera access in Windows Settings, close other camera apps, and add light. |
+| Picture isn't mirrored (desktop) | That's by design. The web app has a **Mirror view** option. |
+
+### Speed
+
+| Problem | Fix |
+|---|---|
+| A long wait before the first result | The GPU tunes itself on first use. Keep `cudnn_benchmark: false` for a fast start, or build TensorRT engines (see above). |
+| Low FPS or slow on CPU | Try `--imgsz 480`. Close other apps using the GPU. |
+| `CUDA out of memory` | Use `--imgsz 480` or `--device cpu`. |
+
+### Web app
+
+| Problem | Fix |
+|---|---|
+| `http://127.0.0.1:8000` shows 404 or a JSON message | In development, the backend only serves the API. Open `http://localhost:5173`, or run `npm run build` in `web/` and restart `python server.py`. |
+| "Loading models…" for a long time | Normal on the first connection after the server starts. |
+| Analysis lags | Compare the **pose** and **total** times under the video. If total stays high, raise `detect_every_n`, lower `imgsz` to 480, or set `cudnn_benchmark: true`, then restart the backend. |
+| "Another analysis session is already active" | Only one live session can run at a time. Stop the other one, or wait for it to end. |
+| Event log is empty | Only `owner` has a saved log. Events appear when they end, and the page updates every 3 seconds. |
+| A clip plays as a black video | It's an older MPEG-4 clip, which browsers can't play. Install `ffmpeg` on the server PC and restart the backend so clips are converted when played, or use **Download original** and open the file in VLC. |
+| No quick-login buttons | Set `LCV_ALLOW_QUICK_LOGIN=true` in `.env` and restart the backend. Never do this on a server exposed to the internet. |
+| Supabase isn't used, or uploads fail | Look for `[events-db]` or `[storage]` lines in the backend terminal. Usual causes: the wrong connection string (use the Session pooler; URL-encode special characters in the password), `schema.sql` not run, or the anon key used instead of the service-role key. |
+
+---
+
+## Project layout
 
 ```
-app.py            CLI + main loop (pipeline results, M2–M4 behaviors, events/recording)
-server.py         FastAPI web server: 2-account login, /ws/stream frames, owner events/files
-src/web/          web auth store (SQLite) + per-session frame service
-web/              React+Vite+TS frontend (camera capture, canvas overlay, events panel)
-src/device.py     CUDA/CPU selection
-src/capture.py    threaded latest-frame reader
-src/models.py     YOLO pose/detect wrappers, MediaPipe face engine
-src/pipeline.py   single inference worker: pose + phone + face per frame (O2)
-src/tracking.py   per-track timestamped pose/face/phone history (M2–M3)
-src/geometry.py   pure keypoint geometry helpers, MAR, head crop (M2–M3)
-src/behaviors/    rules: head/body motion, hand-to-body (M2); phone, talking, interaction (M3); sleeping, walking (posture)
-src/events.py     onset/release/cooldown event state machine (M4)
-src/logger.py     events.csv + events.jsonl logging (M4)
-src/recorder.py   snapshots + pre/post-roll clips, background writer (M4)
-src/alerts.py     beep + optional Telegram/Discord webhooks (.env) (M4)
-src/overlay.py    skeleton, boxes, behavior tags, HUD, FPS meter
-config.yaml       thresholds and toggles
-requirements.txt  frozen venv versions (pip freeze)
-requirements-web.txt  web extras (fastapi, uvicorn) on top of requirements.txt
-venv/             project virtual environment (gitignored)
-tests/            synthetic-keypoint unit tests (unittest, stdlib only)
-supabase/schema.sql  Supabase tables/RLS/bucket setup (run once in SQL Editor)
-tools/benchmark.py  O0 capture/infer/app benchmarks (see OPTIMIZATION_PLAN.md)
-tools/backfill_supabase.py  import existing owner events/files into Supabase
-models/           downloaded weights (gitignored)
-events/           logs, snapshots, clips (created in M4; web owner data under events/owner/)
+app.py                desktop app: command line, main loop, behaviors → events → recording
+server.py             web backend (FastAPI): login, /ws/stream frames, event log and media
+config.yaml           all settings and thresholds
+
+src/
+  capture.py          camera/video reader on its own thread (always the newest frame)
+  device.py           GPU/CPU selection
+  models.py           YOLO pose and phone models, MediaPipe face model, TensorRT lookup
+  pipeline.py         one background worker: pose + phone + face per frame
+  tracking.py         per-person history of poses, faces and phone sightings
+  geometry.py         keypoint maths (distances, head crop, mouth opening)
+  behaviors/          the rules: motion, hand_to_body, phone_use, talking, interaction, posture (sleep/walk)
+  events.py           event start/end/cooldown logic
+  logger.py           events.csv / events.jsonl
+  recorder.py         snapshots and pre/post-roll clips (background writer)
+  alerts.py           beep, Telegram, Discord
+  overlay.py          desktop drawing: skeleton, boxes, tags, info panel
+  web/                web backend parts: accounts, frame service, Supabase database and storage
+
+web/                  web frontend (React + Vite + TypeScript)
+  src/App.tsx         the pages: login, Live, Event log
+  src/overlay.ts      draws skeletons and tags on the video
+  src/api.ts          calls to the backend
+
+tools/
+  export_engines.py   optional TensorRT build
+  benchmark.py        camera, inference and app speed measurements
+  backfill_supabase.py  import past owner events into Supabase
+
+tests/                unit tests (no camera, GPU or models needed)
+supabase/schema.sql   Supabase tables, security rules and bucket (run once)
+models/               model files (not in git)
+events/               logs, snapshots and clips (not in git)
+data/                 web login database when not using Supabase (not in git)
+requirements.txt      exact Python package versions
+requirements-web.txt  extra packages for the web backend
 ```
+
+---
+
+## Project status
+
+| Stage | What it added | Status |
+|---|---|---|
+| M0 | Install, models | Done |
+| M1 | Live pose, tracking, skeleton overlay, info panel, FP16 + background inference | Done |
+| M2 | Head and body motion, hand to body; sleeping and walking | Done |
+| M3 | Phone use, talking, two-person interaction | Done |
+| M4 | Events, CSV/JSONL log, snapshots, clips, alerts | Done |
+| Web | FastAPI + React web app, two accounts, optional Supabase | Done |
+| Speed | See [`OPTIMIZATION_PLAN.md`](OPTIMIZATION_PLAN.md) | Paused; current version kept as is. TensorRT is optional. |
