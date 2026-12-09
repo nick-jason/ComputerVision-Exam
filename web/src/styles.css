@@ -1,0 +1,273 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: #101418;
+  color: #e8eef2;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.page {
+  max-width: 1240px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 16px;
+  align-items: start;
+  margin-top: 12px;
+}
+
+.main-col {
+  min-width: 0;
+}
+
+.side-col {
+  min-width: 0;
+}
+
+.side-col .events-panel {
+  margin-top: 0;
+}
+
+@media (max-width: 900px) {
+  .layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.topbar h1 {
+  font-size: 1.4rem;
+  margin: 8px 0;
+}
+
+.user-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.login-card {
+  max-width: 360px;
+  margin: 12vh auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: #1a2129;
+  border: 1px solid #2b3644;
+  border-radius: 12px;
+  padding: 24px;
+}
+
+.login-card label,
+.controls label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.9rem;
+}
+
+.controls label {
+  flex-direction: row;
+  align-items: center;
+}
+
+.login-card input {
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid #3a4656;
+  background: #0d1117;
+  color: inherit;
+}
+
+button {
+  padding: 9px 16px;
+  border-radius: 8px;
+  border: 1px solid #3a4656;
+  background: #2166c5;
+  color: white;
+  cursor: pointer;
+  font-size: 0.95rem;
+}
+
+.quick-login {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.quick-login .showcase-btn {
+  background: #2b3644;
+}
+
+.divider {
+  text-align: center;
+  margin: 2px 0;
+}
+
+button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.user-chip button {
+  background: #2b3644;
+}
+
+.danger-btn {
+  background: #8f2b23;
+}
+
+.danger-btn:disabled {
+  background: #2b3644;
+}
+
+.banner {
+  background: #3a2f10;
+  border: 1px solid #8a6d1d;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  background: #000;
+  border-radius: 12px;
+  overflow: hidden;
+  margin-top: 12px;
+}
+
+.stage video,
+.stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+}
+
+.badges {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  gap: 8px;
+}
+
+.badge {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 0.8rem;
+  color: #fff;
+}
+
+.badge.rec {
+  background: #c62828;
+}
+
+.live-dot {
+  color: #43a047;
+  font-size: 0.7em;
+  vertical-align: middle;
+}
+
+.badge.alert {
+  background: #e65100;
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+
+.status {
+  color: #9fd3ff;
+}
+
+.hud {
+  font-variant-numeric: tabular-nums;
+  color: #b7c4cf;
+}
+
+.error {
+  color: #ff8a80;
+}
+
+.muted {
+  color: #8ea0af;
+}
+
+.small {
+  font-size: 0.85rem;
+}
+
+.events-panel {
+  margin-top: 24px;
+  background: #1a2129;
+  border: 1px solid #2b3644;
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.events-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.events-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.events-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.events-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid #2b3644;
+  padding-bottom: 8px;
+}
+
+.event-links {
+  display: flex;
+  gap: 12px;
+}
+
+.event-links a {
+  color: #7db8ff;
+}

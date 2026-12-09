@@ -1,0 +1,104 @@
+import type { EventRow, User } from "./types";
+
+// Same-origin by default (Vite proxy in dev, FastAPI static serving in prod).
+// Set VITE_API_BASE_URL / VITE_WS_URL when hosting the frontend separately
+// from the backend (e.g. Cloudflare Pages + tunnel backend).
+const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
+
+async function errorDetail(response: Response, fallback: string): Promise<string> {
+  try {
+    const body = (await response.json()) as { detail?: string };
+    return body.detail ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function login(username: string, password: string): Promise<User> {
+  const response = await fetch(`${API_BASE}/api/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ username, password }),
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Login failed (${response.status})`));
+  }
+  const body = (await response.json()) as { user: User };
+  return body.user;
+}
+
+export async function quickLogin(account: "owner" | "showcase"): Promise<User> {
+  const response = await fetch(`${API_BASE}/api/quick-login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ account }),
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Quick login failed (${response.status})`));
+  }
+  const body = (await response.json()) as { user: User };
+  return body.user;
+}
+
+export async function fetchQuickLoginEnabled(): Promise<boolean> {
+  try {
+    const response = await fetch(`${API_BASE}/api/health`, { credentials: "include" });
+    if (!response.ok) return false;
+    const body = (await response.json()) as { quick_login_enabled?: boolean };
+    return body.quick_login_enabled === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function logout(): Promise<void> {
+  await fetch(`${API_BASE}/api/logout`, { method: "POST", credentials: "include" }).catch(
+    () => undefined,
+  );
+}
+
+export async function me(): Promise<User | null> {
+  const response = await fetch(`${API_BASE}/api/me`, { credentials: "include" });
+  if (!response.ok) return null;
+  const body = (await response.json()) as { user: User };
+  return body.user;
+}
+
+export async function fetchEvents(limit = 30): Promise<EventRow[]> {
+  const response = await fetch(`${API_BASE}/api/events?limit=${limit}`, {
+    credentials: "include",
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Could not load events (${response.status})`));
+  }
+  const body = (await response.json()) as { events: EventRow[] };
+  return body.events;
+}
+
+export async function clearEvents(): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/events`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Could not clear log (${response.status})`));
+  }
+}
+
+export function fileUrl(path: string | null | undefined): string | undefined {
+  if (!path) return undefined;
+  return `${API_BASE}${path}`;
+}
+
+export function streamUrl(): string {
+  const configured = import.meta.env.VITE_WS_URL;
+  if (configured) return configured;
+  if (API_BASE) {
+    const base = API_BASE.replace(/^http/, "ws");
+    return `${base}/ws/stream`;
+  }
+  const protocol = window.location.protocol === "https:" ? "wss" : "ws";
+  return `${protocol}://${window.location.host}/ws/stream`;
+}

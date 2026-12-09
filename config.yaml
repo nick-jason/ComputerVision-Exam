@@ -26,6 +26,7 @@ inference:                     # (M1)
   detect_imgsz: 960            # (M3) phone detector size (phones are small)
   detect_every_n: 2            # (M3) phone detector cadence on GPU
   face_hz: 15                  # (M3) face-landmark cadence
+  max_face_tracks: 2           # (M3) face landmarks for at most this many tracks
 
 tracking:                      # (M1 tracker, M2 history window)
   tracker: bytetrack.yaml
@@ -75,3 +76,9 @@ alerts:                        # (M4 active; webhooks need .env, see .env.exampl
   beep: true
   telegram: false
   discord: false
+
+web:                           # hosted version (server.py); desktop app ignores this
+  data_dir: data               # auth DB lives at data/auth.db (gitignored)
+  showcase_session_max_s: 300  # showcase account live-session cap (0 = unlimited)
+  session_days: 7              # login session lifetime
+  cors_origins: []             # extra allowed origins when frontend is hosted separately; or env LCV_CORS_ORIGINS

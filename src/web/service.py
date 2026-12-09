@@ -1,0 +1,342 @@
+"""Per-session frame service for the hosted web version.
+
+Wraps the existing single-worker pipeline + tracking + behaviors + events
+(the exact code paths the desktop app uses) behind a simple
+``frame in -> JSON-serializable dict out`` interface.
+
+One service instance exists per live WebSocket session: tracking history and
+event state are fresh per session. Recording/logging is only enabled for the
+owner account; the showcase account is live-only (no frames persisted).
+"""
+
+from __future__ import annotations
+
+import itertools
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+import cv2
+import numpy as np
+
+# Reuse the desktop app's behavior evaluation so web/desktop thresholds and
+# tags cannot drift apart. (app.py has no import-time side effects.)
+from app import _apply_pipeline_result, evaluate_behaviors
+
+from ..alerts import Alerter
+from ..events import EventManager
+from ..logger import EventLogger
+from ..overlay import draw_phone_boxes, draw_pose
+from ..recorder import Recorder
+from ..tracking import TrackManager
+
+# Globally monotonic submit sequence across sessions: the shared pipeline
+# worker's latest() may still hold the previous session's last result, and
+# poll_result() must be able to tell this session's results apart from it.
+_SUBMIT_SEQ = itertools.count(1)
+_SUBMIT_SEQ_LOCK = threading.Lock()
+
+
+def decode_jpeg(data: bytes) -> Optional[np.ndarray]:
+    """Decode one JPEG frame from the browser; None when undecodable."""
+    if not data:
+        return None
+    frame = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_COLOR)
+    return frame
+
+
+def _serialize_person(det, tags: str) -> dict[str, Any]:
+    return {
+        "track_id": int(det.track_id) if det.track_id is not None else None,
+        "bbox": [round(float(v)) for v in det.bbox[:4]],
+        "conf": round(float(det.conf), 4),
+        "tags": tags,
+        "keypoints": [
+            [round(float(kp[0]), 1), round(float(kp[1]), 1), round(float(kp[2]), 3)]
+            for kp in det.keypoints
+        ],
+    }
+
+
+class FrameService:
+    """Stateful per-session processing: pipeline -> tracks -> behaviors -> events."""
+
+    def __init__(
+        self,
+        pipeline,
+        *,
+        thresholds: Optional[dict] = None,
+        kpt_conf: float = 0.5,
+        beh_kpt_conf: Optional[float] = None,
+        record_enabled: bool = False,
+        output_dir: str = "events/owner",
+        events_cfg: Optional[dict] = None,
+        recording_cfg: Optional[dict] = None,
+        alerts_cfg: Optional[dict] = None,
+        track_cfg: Optional[dict] = None,
+        save_snapshots: bool = True,
+        save_clips: bool = True,
+    ) -> None:
+        self.pipeline = pipeline
+        self.thresholds = dict(thresholds or {})
+        self.kpt_conf = float(kpt_conf)
+        self.beh_kpt_conf = float(
+            self.thresholds.get("kpt_conf", kpt_conf)
+            if beh_kpt_conf is None
+            else beh_kpt_conf
+        )
+        self.record_enabled = bool(record_enabled)
+        self.output_dir = str(output_dir)
+
+        track_cfg = track_cfg or {}
+        self.tracks = TrackManager(
+            window_s=float(track_cfg.get("window_s", 3.0)),
+            stale_s=float(track_cfg.get("stale_s", 2.0)),
+        )
+
+        events_cfg = events_cfg or {}
+        self.event_manager = EventManager(
+            onset_s=events_cfg.get("onset_s", {}),
+            release_s=float(events_cfg.get("release_s", 0.5)),
+            cooldown_s=float(events_cfg.get("cooldown_s", 4.0)),
+        )
+
+        recording_cfg = recording_cfg or {}
+        self.save_snapshots = bool(save_snapshots)
+        self.save_clips = bool(save_clips)
+        # Disabled recorder/logger are inert no-ops (no dirs/files created),
+        # which is exactly what the live-only showcase account needs.
+        self.recorder = Recorder(
+            output_dir=self.output_dir,
+            pre_roll_s=float(recording_cfg.get("pre_roll_s", 5.0)),
+            post_roll_s=float(recording_cfg.get("post_roll_s", 3.0)),
+            enabled=self.record_enabled and (self.save_snapshots or self.save_clips),
+            max_clip_s=float(recording_cfg.get("max_clip_s", 30.0)),
+            snapshot_coalesce_s=float(recording_cfg.get("snapshot_coalesce_s", 2.0)),
+        )
+        self.event_logger = EventLogger(
+            output_dir=self.output_dir, enabled=self.record_enabled
+        )
+        alerts_cfg = alerts_cfg or {}
+        # No local beep on the server: the browser beeps on ALERT payloads.
+        self.alerter = Alerter(
+            beep_enabled=False,
+            telegram_enabled=self.record_enabled
+            and bool(alerts_cfg.get("telegram", False)),
+            discord_enabled=self.record_enabled
+            and bool(alerts_cfg.get("discord", False)),
+        )
+        self._phone_boxes: list = []
+        self._latest_frame: Optional[np.ndarray] = None
+        self._latest_shape: tuple[int, int] = (640, 480)
+        self._seq_counter = itertools.count(1)
+        self._first_submitted_seq = -1
+        self._last_submitted_seq = -1
+        self._closed = False
+
+    # -------------------------------------------------------------- process
+
+    def process(
+        self,
+        frame: np.ndarray,
+        seq: Optional[int] = None,
+        now_perf: Optional[float] = None,
+        wall_now: Optional[datetime] = None,
+    ) -> dict[str, Any]:
+        """Run one frame through the pipeline and return the wire payload."""
+        frame_time = time.perf_counter() if now_perf is None else float(now_perf)
+        wall = datetime.now() if wall_now is None else wall_now
+        frame_seq = next(self._seq_counter) if seq is None else int(seq)
+
+        result = self.pipeline.process_frame(frame_seq, frame, submitted_at=frame_time)
+        self._last_submitted_seq = frame_seq
+        self._latest_frame = frame
+        self._latest_shape = (int(frame.shape[1]), int(frame.shape[0]))
+        return self.apply_result(result, wall_now=wall)
+
+    # ------------------------------------------------- async (latest-wins)
+    #
+    # The web server submits every received frame to the shared pipeline
+    # worker (queue=1: a still-queued frame is overwritten by the next one)
+    # and polls for completed results. Under load this *drops* stale frames
+    # instead of processing an ever-growing backlog in arrival order --
+    # the same policy the desktop app uses.
+
+    def submit(
+        self,
+        frame: np.ndarray,
+        seq: Optional[int] = None,
+        now_perf: Optional[float] = None,
+    ) -> int:
+        """Queue one frame on the pipeline worker; returns its sequence no.
+
+        Sequence numbers are allocated from a process-global counter (the
+        `seq` argument is accepted for symmetry with process() but ignored)
+        so results from a previous session sharing this worker can never be
+        mistaken for this session's.
+        """
+        frame_time = time.perf_counter() if now_perf is None else float(now_perf)
+        submitter = getattr(self.pipeline, "submit", None)
+        if submitter is None:
+            raise RuntimeError("pipeline does not support async submit()")
+        with _SUBMIT_SEQ_LOCK:
+            frame_seq = next(_SUBMIT_SEQ)
+        if self._first_submitted_seq < 0:
+            self._first_submitted_seq = frame_seq
+        self._last_submitted_seq = frame_seq
+        self._latest_frame = frame
+        self._latest_shape = (int(frame.shape[1]), int(frame.shape[0]))
+        submitter(frame_seq, frame, submitted_at=frame_time)
+        return frame_seq
+
+    def poll_result(self, after_seq: int = -1):
+        """Latest completed result *from this session* with seq > after_seq."""
+        if self._first_submitted_seq < 0:
+            return None
+        latest = getattr(self.pipeline, "latest", None)
+        if latest is None:
+            return None
+        result = latest()
+        if result is None:
+            return None
+        seq = int(result.seq)
+        if seq < self._first_submitted_seq or seq > self._last_submitted_seq:
+            return None
+        if seq <= int(after_seq):
+            return None
+        return result
+
+    def apply_result(self, result, wall_now: Optional[datetime] = None) -> dict[str, Any]:
+        """Apply one completed pipeline result (tracks/behaviors/events)."""
+        wall = datetime.now() if wall_now is None else wall_now
+        frame_seq = int(result.seq)
+        frame = self._latest_frame
+        self.tracks.update(
+            result.poses, now=result.submitted_at, kpt_conf=self.beh_kpt_conf
+        )
+        updated_boxes = _apply_pipeline_result(
+            self.tracks, result, self.thresholds, self.beh_kpt_conf
+        )
+        if updated_boxes is not None:
+            self._phone_boxes = updated_boxes
+
+        annotations, counts, active_map = evaluate_behaviors(
+            self.tracks, self.thresholds, self.beh_kpt_conf
+        )
+        bbox_by_track = {
+            tid: state.latest.bbox
+            for tid, state in self.tracks.tracks.items()
+            if state.latest is not None
+        }
+        started, finished = self.event_manager.update(
+            active_map,
+            now_perf=result.submitted_at,
+            wall_now=wall,
+            bbox_by_track=bbox_by_track,
+        )
+
+        if self.record_enabled and frame is not None:
+            self._record(
+                result.poses, frame, result.submitted_at, started, finished, annotations
+            )
+
+        people = [
+            _serialize_person(
+                det,
+                annotations.get(int(det.track_id), "") if det.track_id is not None else "",
+            )
+            for det in result.poses
+        ]
+        phones = [
+            {
+                "bbox": [round(float(v)) for v in box.bbox[:4]],
+                "conf": round(float(box.conf), 4),
+                "label": box.label,
+            }
+            for box in self._phone_boxes
+        ]
+        return {
+            "type": "result",
+            "seq": frame_seq,
+            "width": int(self._latest_shape[0]),
+            "height": int(self._latest_shape[1]),
+            "infer_ms": round(float(result.pose_ms), 1),
+            "total_ms": round(float(result.total_ms), 1),
+            "dropped": int(getattr(self.pipeline, "dropped", 0) or 0),
+            "people": people,
+            "phones": phones,
+            "counts": counts,
+            "alerts": [
+                {"behavior": e.behavior, "track_id": int(e.track_id)} for e in started
+            ],
+            "active_events": [
+                {"track_id": int(tid), "behavior": behavior}
+                for (tid, behavior) in self.event_manager.active_events
+            ],
+            "recording": bool(self.record_enabled and self.recorder.is_recording),
+            "record_enabled": self.record_enabled,
+        }
+
+    def _record(self, detections, frame, frame_time, started, finished, annotations) -> None:
+        """Desktop-parity recording: overlay is drawn on a copy, then the
+        recorder ring/snapshots/clips and logger run exactly as in app.py."""
+        record_frame = frame.copy()
+        draw_pose(
+            record_frame,
+            detections,
+            kpt_conf=self.kpt_conf,
+            annotations=annotations,
+        )
+        draw_phone_boxes(record_frame, self._phone_boxes)
+        self.recorder.add_frame(record_frame, frame_time)
+        for event in started:
+            if self.save_snapshots:
+                event.snapshot_path = self.recorder.save_snapshot(
+                    record_frame,
+                    event.behavior,
+                    event.track_id,
+                    event.started_wall,
+                    start_perf=event.started_perf,
+                )
+            if self.save_clips:
+                event.clip_path = self.recorder.start_clip(
+                    event.behavior,
+                    event.track_id,
+                    event.started_perf,
+                    event.started_wall,
+                )
+            self.alerter.notify(event)
+        for record in finished:
+            self.event_logger.log(record)
+        if not self.recorder.is_recording:
+            self.event_logger.flush_pending_groups()
+
+    # ---------------------------------------------------------------- misc
+
+    def close(self) -> None:
+        """Flush active events and stop the clip writer (session end)."""
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            flushed = self.event_manager.flush_all(time.perf_counter(), datetime.now())
+            if self.record_enabled:
+                for record in flushed:
+                    self.event_logger.log(record)
+        except Exception:
+            pass
+        try:
+            self.recorder.stop(timeout=5.0)
+        except Exception:
+            pass
+        if self.record_enabled:
+            try:
+                self.event_logger.flush_pending_groups()
+            except Exception:
+                pass
+
+    @property
+    def output_path(self) -> Path:
+        return Path(self.output_dir)

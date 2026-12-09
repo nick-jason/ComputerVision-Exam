@@ -12,7 +12,8 @@ tags; **M4 done** — event state machine (onset/release/cooldown), CSV/JSONL
 event log, snapshots + pre/post-roll clips, `REC`/`ALERT` HUD, beep/webhook
 alerts. Simultaneous alerts for one track share one snapshot/clip and merge
 into a single log row (e.g. `hand_to_body+phone_use`) instead of duplicating
-files. Performance optimization is deferred by decision — the current version
+files. A hosted web version (FastAPI + React, two accounts) also works locally
+— see **Web version** below. Performance optimization is deferred by decision — the current version
 is frozen and [`OPTIMIZATION_PLAN.md`](OPTIMIZATION_PLAN.md) is kept as
 documentation only (a single inference worker handles pose + phone detector +
 face per frame, with fast-start defaults so the window opens immediately
@@ -93,6 +94,61 @@ What you should see:
 | `--headless` | No preview window |
 | `--profile` | Extra timing info in the HUD |
 
+## Web version (hosted)
+
+The same pipeline/behaviors/events run behind a website: the browser captures
+the webcam, sends JPEG frames (~10 fps) over an authenticated WebSocket to
+`server.py` (FastAPI), and draws the returned skeleton/tags on a canvas
+overlay. Exactly **two accounts** exist (no sign-up): `owner` (full access;
+events/clips saved under `events/owner/`) and `showcase` (live-only demo —
+nothing persisted, session time-capped by `web.showcase_session_max_s`).
+Frames are processed in memory and discarded; only owner event recordings
+are kept. One live session at a time (single GPU pipeline). The server uses
+the same latest-wins worker policy as the desktop app: under load, stale
+queued frames are dropped rather than processed late. The page layout puts
+the camera/controls on the left (Start analysis, Stop analysis, **Stop
+camera** — stops the camera tracks themselves) and the log on the right:
+owner **Recent events** (saved server log, Refresh + **Clear log**, which
+truncates the log rows but keeps snapshot/clip files; auto-updates every 3s
+while logged in) or, for showcase, an in-browser live session log with
+**Clear log** (nothing saved server-side). The desktop `app.py` is unchanged.
+
+Local development (two terminals; needs Node 18+ for the frontend):
+
+```powershell
+# terminal 1 — backend (venv active)
+python -m pip install -r requirements-web.txt
+Copy-Item .env.example .env   # then set LCV_OWNER_PASSWORD / LCV_SHOWCASE_PASSWORD in .env
+python server.py              # http://127.0.0.1:8000
+
+# terminal 2 — frontend
+cd web
+npm install
+npm run dev                   # http://localhost:5173 (proxies /api + /ws to :8000)
+```
+
+Open `http://localhost:5173` and log in as `owner` or `showcase`
+(dev-default passwords are used with a warning if the `.env` values are unset).
+For local testing only, `LCV_ALLOW_QUICK_LOGIN=true` in `.env` (then restart
+the backend) enables one-click **Login as owner** / **Login as showcase**
+buttons; leave it off before any tunnel/internet exposure.
+
+Single-origin production on your own PC (free hosting):
+
+```powershell
+cd web
+npm run build                 # writes web/dist
+cd ..
+python server.py              # backend now serves web/dist itself
+cloudflared tunnel --url http://127.0.0.1:8000   # free HTTPS/WSS exposure, keep the PC awake
+```
+
+Hosting the frontend separately (e.g. Cloudflare Pages) also works: set
+`VITE_API_BASE_URL` (backend HTTPS URL) and `VITE_WS_URL` (`wss://.../ws/stream`)
+at frontend build time, plus `LCV_CORS_ORIGINS=<frontend origin>`,
+`LCV_COOKIE_SAMESITE=None`, `LCV_COOKIE_SECURE=true` on the backend.
+Camera access requires HTTPS (or `localhost`).
+
 ## Configuration
 
 Everything in `config.yaml`. All milestone sections are active; edit and
@@ -143,11 +199,18 @@ updating the GPU driver/TensorRT.
 | `CUDA out of memory` | `--imgsz 480` or `--device cpu` (nano models need little VRAM) |
 | Weights download fails | Check internet; ultralytics fetches from GitHub releases |
 | Wrong camera rotation/mirror | The preview is unmirrored by design; mirroring is a display option for later |
+| Web page at `http://127.0.0.1:8000` is 404 / a JSON hint | In dev the backend on `:8000` is API-only — open the frontend at `http://localhost:5173` (`npm run dev` in `web/`). For single-origin serving, `npm run build` in `web/`, then restart `python server.py` |
+| Web analysis delayed/lagging | First connection per server run shows "Loading models…" (model load + first inference). After that, latest-wins dropping keeps analysis current instead of backlogging; check the HUD `infer` (pose) vs `total` (pose+detector+face). If steady `total` is high, restart the backend after changing one of: `cudnn_benchmark: true` (slower startup, faster steady), higher `detect_every_n`, or `--imgsz`/config `imgsz: 480` |
+| Web event log empty or not updating | Only the **owner** account has a saved server log; rows are written when events finish/coalesce and the panel polls every 3s. Showcase shows a browser-only live log and saves nothing. **Clear log** (owner) truncates saved rows; snapshot/clip files are kept |
+| Quick-login buttons missing | They're only shown when the backend was started with `LCV_ALLOW_QUICK_LOGIN=true` in `.env` (restart backend after changing it). Never enable it on an internet-exposed server |
 
 ## Layout
 
 ```
 app.py            CLI + main loop (pipeline results, M2–M4 behaviors, events/recording)
+server.py         FastAPI web server: 2-account login, /ws/stream frames, owner events/files
+src/web/          web auth store (SQLite) + per-session frame service
+web/              React+Vite+TS frontend (camera capture, canvas overlay, events panel)
 src/device.py     CUDA/CPU selection
 src/capture.py    threaded latest-frame reader
 src/models.py     YOLO pose/detect wrappers, MediaPipe face engine
@@ -162,9 +225,10 @@ src/alerts.py     beep + optional Telegram/Discord webhooks (.env) (M4)
 src/overlay.py    skeleton, boxes, behavior tags, HUD, FPS meter
 config.yaml       thresholds and toggles
 requirements.txt  frozen venv versions (pip freeze)
+requirements-web.txt  web extras (fastapi, uvicorn) on top of requirements.txt
 venv/             project virtual environment (gitignored)
 tests/            synthetic-keypoint unit tests (unittest, stdlib only)
 tools/benchmark.py  O0 capture/infer/app benchmarks (see OPTIMIZATION_PLAN.md)
 models/           downloaded weights (gitignored)
-events/           logs, snapshots, clips (created in M4)
+events/           logs, snapshots, clips (created in M4; web owner data under events/owner/)
 ```

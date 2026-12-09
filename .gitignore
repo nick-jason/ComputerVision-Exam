@@ -7,3 +7,6 @@ events/
 .venv/
 venv/
 runs/
+data/
+web/node_modules/
+web/dist/
