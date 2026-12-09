@@ -1,11 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { clearEvents, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin, streamUrl } from "./api";
+import { clearEvents, deleteEvent, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin, streamFileUrl, streamUrl } from "./api";
 import { clearCanvas, drawResult } from "./overlay";
 import type { EventRow, FrameResult, User } from "./types";
 
 const CAPTURE_WIDTH = 640;
 const CAPTURE_INTERVAL_MS = 100; // ~10 fps uploads; server inference is the bottleneck
+const LOG_PAGE_SIZE = 25;
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -25,6 +26,12 @@ export default function App() {
   const [eventsMsg, setEventsMsg] = useState<string | null>(null);
   const [cameraOn, setCameraOn] = useState(false);
   const [alertLog, setAlertLog] = useState<{ time: string; text: string }[]>([]);
+  const [page, setPage] = useState<"live" | "logs">("live");
+  const [allEvents, setAllEvents] = useState<EventRow[]>([]);
+  const [logSearch, setLogSearch] = useState("");
+  const [behaviorFilter, setBehaviorFilter] = useState("all");
+  const [logPage, setLogPage] = useState(1);
+  const [viewer, setViewer] = useState<{ kind: "image" | "video"; url: string; title: string } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -73,10 +80,18 @@ export default function App() {
     if (user?.role !== "owner") return;
     const timer = window.setInterval(() => {
       void loadEvents(true);
+      if (page === "logs") void loadAllEvents(true);
     }, 3000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]);
+  }, [user, page]);
+
+  useEffect(() => {
+    if (user?.role === "owner" && page === "logs") {
+      void loadAllEvents(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, page]);
 
   async function loadEvents(silent = false): Promise<void> {
     try {
@@ -89,14 +104,71 @@ export default function App() {
     }
   }
 
+  useEffect(() => {
+    if (!viewer) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setViewer(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [viewer]);
+
+  function openSnapshot(row: EventRow): void {
+    const url = fileUrl(row.snapshot_url);
+    if (url) {
+      setViewer({ kind: "image", url, title: `Snapshot · ${row.behavior} · ${row.timestamp.replace("T", " ")}` });
+    }
+  }
+
+  function openClip(row: EventRow): void {
+    const url = streamFileUrl(row.clip_url);
+    if (url) {
+      setViewer({ kind: "video", url, title: `Clip · ${row.behavior} · ${row.timestamp.replace("T", " ")}` });
+    }
+  }
+
+  async function loadAllEvents(silent = false): Promise<void> {
+    try {
+      setAllEvents(await fetchEvents(500));
+      if (!silent) setEventsMsg(null);
+    } catch (err) {
+      if (!silent) {
+        setEventsMsg(err instanceof Error ? err.message : "Could not load events");
+      }
+    }
+  }
+
   async function handleClearOwnerLog(): Promise<void> {
-    if (!window.confirm("Clear the saved event log? Snapshot/clip files are kept.")) return;
+    const typed = window.prompt(
+      "Permanently delete ALL event logs? This deletes the database rows, cloud storage copies, and the local snapshot/clip files. This cannot be undone. Type DELETE to confirm:",
+    );
+    if (typed !== "DELETE") return;
     try {
       await clearEvents();
       setEvents([]);
+      setAllEvents([]);
       setEventsMsg(null);
     } catch (err) {
       setEventsMsg(err instanceof Error ? err.message : "Could not clear the log");
+    }
+  }
+
+  async function handleDeleteOne(row: EventRow): Promise<void> {
+    if (!row.id) return;
+    if (
+      !window.confirm(
+        `Permanently delete this ${row.behavior} log (track #${row.track_id})? Its snapshot/clip files will also be deleted. This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await deleteEvent(row.id);
+      setEvents((prev) => prev.filter((e) => e.id !== row.id));
+      setAllEvents((prev) => prev.filter((e) => e.id !== row.id));
+      setEventsMsg(null);
+    } catch (err) {
+      setEventsMsg(err instanceof Error ? err.message : "Could not delete this event");
     }
   }
 
@@ -316,6 +388,27 @@ export default function App() {
     setUser(null);
   }
 
+  // NOTE: hooks must run unconditionally before the early returns below --
+  // keep these useMemo calls above `if (!authChecked)` / `if (!user)`.
+  const behaviorOptions = useMemo(
+    () => Array.from(new Set(allEvents.map((e) => e.behavior))).sort(),
+    [allEvents],
+  );
+  const filteredEvents = useMemo(() => {
+    const needle = logSearch.trim().toLowerCase();
+    return allEvents.filter((row) => {
+      if (behaviorFilter !== "all" && row.behavior !== behaviorFilter) return false;
+      if (!needle) return true;
+      const haystack = `${row.timestamp} ${row.behavior} #${row.track_id}`.toLowerCase();
+      return haystack.includes(needle);
+    });
+  }, [allEvents, logSearch, behaviorFilter]);
+  const logPageCount = Math.max(1, Math.ceil(filteredEvents.length / LOG_PAGE_SIZE));
+  const visibleEvents = filteredEvents.slice(
+    (logPage - 1) * LOG_PAGE_SIZE,
+    logPage * LOG_PAGE_SIZE,
+  );
+
   if (!authChecked) {
     return <div className="page"><p>Loading…</p></div>;
   }
@@ -398,13 +491,32 @@ export default function App() {
         </div>
       </header>
 
+      <nav className="navbar" aria-label="Pages">
+        <button
+          type="button"
+          className={page === "live" ? "nav-btn active" : "nav-btn"}
+          aria-current={page === "live" ? "page" : undefined}
+          onClick={() => setPage("live")}
+        >
+          Live
+        </button>
+        <button
+          type="button"
+          className={page === "logs" ? "nav-btn active" : "nav-btn"}
+          aria-current={page === "logs" ? "page" : undefined}
+          onClick={() => setPage("logs")}
+        >
+          Logs
+        </button>
+      </nav>
+
       {!isOwner && (
         <p className="banner">
           Showcase demo: live analysis only — nothing is recorded or saved, and the session ends automatically after a few minutes.
         </p>
       )}
 
-      <div className="layout">
+      <div className="layout" style={{ display: page === "live" ? "grid" : "none" }}>
         <div className="main-col">
       <section className="stage">
         <video
@@ -469,9 +581,14 @@ export default function App() {
         <>
         <section className="events-panel">
           <div className="events-head">
-            <h2>
-              Recent events <span className="live-dot" title="Auto-updates every 3 seconds">●</span>
-            </h2>
+            <div>
+              <h2>
+                Recent events <span className="live-dot" title="Auto-updates every 3 seconds">●</span>
+              </h2>
+              <span className="log-subtitle">
+                {events.length} saved · auto-updates every 3s
+              </span>
+            </div>
             <span className="events-actions">
               <button type="button" onClick={() => void loadEvents()}>
                 Refresh
@@ -482,7 +599,7 @@ export default function App() {
                 disabled={events.length === 0}
                 onClick={() => void handleClearOwnerLog()}
               >
-                Clear log
+                Delete permanently
               </button>
             </span>
           </div>
@@ -499,14 +616,24 @@ export default function App() {
                   </span>
                   <span className="event-links">
                     {fileUrl(row.snapshot_url) && (
-                      <a href={fileUrl(row.snapshot_url)} target="_blank" rel="noreferrer">
+                      <button type="button" className="link-btn" onClick={() => openSnapshot(row)}>
                         snapshot
-                      </a>
+                      </button>
                     )}
                     {fileUrl(row.clip_url) && (
-                      <a href={fileUrl(row.clip_url)} target="_blank" rel="noreferrer">
+                      <button type="button" className="link-btn" onClick={() => openClip(row)}>
                         clip
-                      </a>
+                      </button>
+                    )}
+                    {row.id && (
+                      <button
+                        type="button"
+                        className="link-btn delete-btn"
+                        title="Permanently delete this log entry and its files"
+                        onClick={() => void handleDeleteOne(row)}
+                      >
+                        Delete
+                      </button>
                     )}
                   </span>
                 </li>
@@ -548,6 +675,215 @@ export default function App() {
       )}
         </aside>
       </div>
+      {isOwner ? (
+        <section
+          className="events-panel logs-page"
+          style={{ display: page === "logs" ? "block" : "none" }}
+        >
+          <div className="events-head">
+            <div>
+              <h2>
+                All events <span className="live-dot" title="Auto-updates every 3 seconds">●</span>
+              </h2>
+              <span className="log-subtitle">
+                {filteredEvents.length} of {allEvents.length} saved events · auto-updates every 3s
+              </span>
+            </div>
+            <span className="events-actions">
+              <button type="button" onClick={() => void loadAllEvents()}>
+                Refresh
+              </button>
+              <button
+                type="button"
+                className="danger-btn"
+                disabled={allEvents.length === 0}
+                onClick={() => void handleClearOwnerLog()}
+              >
+                Delete permanently
+              </button>
+            </span>
+          </div>
+          {eventsMsg && <p className="error">{eventsMsg}</p>}
+          <div className="log-toolbar">
+            <label>
+              Search
+              <input
+                value={logSearch}
+                onChange={(e) => {
+                  setLogSearch(e.target.value);
+                  setLogPage(1);
+                }}
+                placeholder="behavior, track, date..."
+              />
+            </label>
+            <label>
+              Behavior
+              <select
+                value={behaviorFilter}
+                onChange={(e) => {
+                  setBehaviorFilter(e.target.value);
+                  setLogPage(1);
+                }}
+              >
+                <option value="all">All behaviors</option>
+                {behaviorOptions.map((behavior) => (
+                  <option key={behavior} value={behavior}>
+                    {behavior}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          {allEvents.length === 0 ? (
+            <p className="muted">No saved events yet. Start analysis on the Live page and trigger a behavior.</p>
+          ) : filteredEvents.length === 0 ? (
+            <p className="muted">No events match the current search/filter.</p>
+          ) : (
+            <>
+              <div className="log-table-wrap">
+                <table className="log-table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Behavior</th>
+                      <th>Track</th>
+                      <th>Duration</th>
+                      <th>Confidence</th>
+                      <th>Media</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleEvents.map((row, index) => (
+                      <tr key={`${row.timestamp}-${row.behavior}-${index}`}>
+                        <td className="log-time">{row.timestamp.replace("T", " ")}</td>
+                        <td>
+                          <span className="behavior-badge">{row.behavior}</span>
+                        </td>
+                        <td>#{row.track_id}</td>
+                        <td>{row.duration_s.toFixed(1)}s</td>
+                        <td>{row.confidence.toFixed(2)}</td>
+                        <td className="event-links">
+                          {fileUrl(row.snapshot_url) && (
+                            <button
+                              type="button"
+                              className="thumb-btn"
+                              title="View snapshot"
+                              onClick={() => openSnapshot(row)}
+                            >
+                              <img src={fileUrl(row.snapshot_url)} alt="snapshot" />
+                            </button>
+                          )}
+                          {fileUrl(row.clip_url) && (
+                            <button type="button" className="link-btn" onClick={() => openClip(row)}>
+                              ▶ clip
+                            </button>
+                          )}
+                          {!fileUrl(row.snapshot_url) && !fileUrl(row.clip_url) && <span className="muted">—</span>}
+                        </td>
+                        <td>
+                          {row.id && (
+                            <button
+                              type="button"
+                              className="link-btn delete-btn"
+                              title="Permanently delete this log entry and its files"
+                              onClick={() => void handleDeleteOne(row)}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="log-pagination">
+                <button
+                  type="button"
+                  disabled={logPage <= 1}
+                  onClick={() => setLogPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </button>
+                <span>
+                  Page {logPage} of {logPageCount}
+                </span>
+                <button
+                  type="button"
+                  disabled={logPage >= logPageCount}
+                  onClick={() => setLogPage((p) => Math.min(logPageCount, p + 1))}
+                >
+                  Next
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      ) : (
+        <section
+          className="events-panel logs-page"
+          style={{ display: page === "logs" ? "block" : "none" }}
+        >
+          <div className="events-head">
+            <div>
+              <h2>Live session log</h2>
+              <span className="log-subtitle">{alertLog.length} entries this session · browser only</span>
+            </div>
+            <button
+              type="button"
+              className="danger-btn"
+              disabled={alertLog.length === 0}
+              onClick={() => setAlertLog([])}
+            >
+              Clear log
+            </button>
+          </div>
+          {alertLog.length === 0 ? (
+            <p className="muted">No alerts yet this session. Start analysis and trigger a behavior.</p>
+          ) : (
+            <ul className="events-list">
+              {alertLog.map((entry, index) => (
+                <li key={`${entry.time}-${index}`}>
+                  <span>
+                    {entry.time} · <strong>{entry.text}</strong>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="muted small">
+            Saved server logs are owner-only. Showcase sessions are live-only — nothing is saved on the server.
+          </p>
+        </section>
+      )}
+      {viewer && (
+        <div
+          className="viewer-backdrop"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setViewer(null);
+          }}
+        >
+          <div className="viewer-card" role="dialog" aria-modal="true" aria-label={viewer.title}>
+            <div className="viewer-head">
+              <strong>{viewer.title}</strong>
+              <span className="events-actions">
+                <a className="link-btn" href={viewer.url.replace("?stream=1", "")} download>
+                  Download original
+                </a>
+                <button type="button" onClick={() => setViewer(null)}>
+                  Close
+                </button>
+              </span>
+            </div>
+            {viewer.kind === "image" ? (
+              <img src={viewer.url} alt={viewer.title} />
+            ) : (
+              <video src={viewer.url} controls autoPlay />
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

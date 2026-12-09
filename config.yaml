@@ -30,7 +30,7 @@ inference:                     # (M1)
 
 tracking:                      # (M1 tracker, M2 history window)
   tracker: bytetrack.yaml
-  window_s: 3.0                # per-track keypoint history kept for M2 rules
+  window_s: 10.0               # per-track keypoint history (sleeping needs ~5s; M2 rules use shorter windows)
   stale_s: 2.0                 # drop a track unseen for longer than this
 
 display:                       # (M1)
@@ -57,9 +57,17 @@ thresholds:                    # (M2 motion/hand rules, M3 phone/talking/interac
   talking_peak: 0.22          # minimum p90 MAR for an open mouth (M3)
   interaction_gap: 0.5        # x avg person height bbox gap (M3)
   interaction_hold_s: 1.0     # pair condition sustained this long (M3)
+  sleeping_window_s: 5.0      # stillness/posture window for SLEEP (lying or head-down heuristic)
+  sleep_min_duration_s: 4.0   # posture must already hold this long ago
+  sleep_still_threshold: 0.10 # max bbox-center wander x bbox height over the window
+  sleep_posture_fraction: 0.8 # share of samples in a sleep posture
+  walking_window_s: 1.2       # WALK translation/gait window
+  walking_min_duration_s: 1.2 # gait/translation must also hold in anchor window ending this long ago
+  walking_speed: 0.12         # bbox-center speed x bbox heights/s
+  walking_gait: 0.6           # ankle-separation range x shoulder width
 
 events:                        # (M4 active)
-  onset_s: { head_motion: 0.5, body_motion: 0.5, hand_to_body: 1.0, phone_use: 1.5, talking: 1.0, interaction: 1.0 }
+  onset_s: { head_motion: 0.5, body_motion: 0.5, hand_to_body: 1.0, phone_use: 1.5, talking: 1.0, interaction: 1.0, sleeping: 0.5, walking: 0.5 }
   release_s: 0.5
   cooldown_s: 4.0
 
@@ -78,7 +86,10 @@ alerts:                        # (M4 active; webhooks need .env, see .env.exampl
   discord: false
 
 web:                           # hosted version (server.py); desktop app ignores this
-  data_dir: data               # auth DB lives at data/auth.db (gitignored)
+  # Supabase (Stage 1-3) is configured via .env only: SUPABASE_DATABASE_URL,
+  # SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_STORAGE_BUCKET.
+  # Unset = SQLite auth + local event/clip files (fallback/rollback).
+  data_dir: data               # SQLite auth DB at data/auth.db when no SUPABASE_DATABASE_URL (gitignored)
   showcase_session_max_s: 300  # showcase account live-session cap (0 = unlimited)
   session_days: 7              # login session lifetime
   cors_origins: []             # extra allowed origins when frontend is hosted separately; or env LCV_CORS_ORIGINS

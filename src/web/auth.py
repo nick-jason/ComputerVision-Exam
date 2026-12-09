@@ -16,8 +16,9 @@ import secrets
 import sqlite3
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -209,6 +210,201 @@ class UserStore:
             conn.execute(
                 "DELETE FROM sessions WHERE token_hash = ?", (_token_hash(token),)
             )
+
+
+class PostgresUserStore:
+    """Supabase/Postgres-backed twin of UserStore (same public interface).
+
+    Tables are created if absent (see supabase/schema.sql for the canonical
+    version including RLS). Connections are opened per operation -- fine at
+    this scale (a handful of logins/session checks) and safe across threads.
+    `psycopg` is imported lazily so SQLite-only runs/tests don't need it.
+    """
+
+    def __init__(self, database_url: str) -> None:
+        if not database_url:
+            raise ValueError("database_url is required for PostgresUserStore")
+        self._dsn = database_url
+        self._lock = threading.Lock()
+        self._schema_ready = False
+
+    @contextmanager
+    def _connection(self):
+        try:
+            import psycopg
+        except ImportError as exc:
+            raise RuntimeError(
+                "psycopg is required for the Postgres user store; "
+                "run: python -m pip install -r requirements-web.txt"
+            ) from exc
+        with closing(psycopg.connect(self._dsn)) as conn:
+            with conn:
+                yield conn
+
+    def _ensure_schema(self, conn) -> None:
+        if self._schema_ready:
+            return
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                    username text NOT NULL UNIQUE,
+                    password_hash text NOT NULL,
+                    role text NOT NULL CHECK (role IN ('owner', 'showcase')),
+                    enabled boolean NOT NULL DEFAULT true,
+                    created_at timestamptz NOT NULL DEFAULT now()
+                )
+                """
+            )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash text PRIMARY KEY,
+                    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    expires_at timestamptz NOT NULL,
+                    created_at timestamptz NOT NULL DEFAULT now()
+                )
+                """
+            )
+        self._schema_ready = True
+
+    # --------------------------------------------------------------- users
+
+    def ensure_user(self, username: str, password: str, role: str) -> bool:
+        password_hash = hash_password(password)
+        with self._lock, self._connection() as conn:
+            self._ensure_schema(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO users (username, password_hash, role, enabled) "
+                    "VALUES (%s, %s, %s, true) ON CONFLICT (username) DO NOTHING "
+                    "RETURNING username",
+                    (username, password_hash, role),
+                )
+                return cur.fetchone() is not None
+
+    def set_enabled(self, username: str, enabled: bool) -> None:
+        with self._lock, self._connection() as conn:
+            self._ensure_schema(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE users SET enabled = %s WHERE username = %s",
+                    (bool(enabled), username),
+                )
+                if not enabled:
+                    cur.execute(
+                        "DELETE FROM sessions WHERE user_id = "
+                        "(SELECT id FROM users WHERE username = %s)",
+                        (username,),
+                    )
+
+    def get_user(self, username: str) -> Optional[User]:
+        with self._connection() as conn:
+            self._ensure_schema(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT username, role, enabled FROM users WHERE username = %s",
+                    (username,),
+                )
+                row = cur.fetchone()
+                data = (row[0], row[1], bool(row[2])) if row else None
+        if data is None:
+            return None
+        return User(data[0], data[1], data[2])
+
+    def get_by_role(self, role: str) -> Optional[User]:
+        with self._connection() as conn:
+            self._ensure_schema(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT username, role, enabled FROM users "
+                    "WHERE role = %s AND enabled ORDER BY created_at ASC LIMIT 1",
+                    (role,),
+                )
+                row = cur.fetchone()
+                data = (row[0], row[1], bool(row[2])) if row else None
+        if data is None:
+            return None
+        return User(data[0], data[1], data[2])
+
+    def verify_login(self, username: str, password: str) -> Optional[User]:
+        with self._connection() as conn:
+            self._ensure_schema(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT username, password_hash, role, enabled "
+                    "FROM users WHERE username = %s",
+                    (username,),
+                )
+                row = cur.fetchone()
+                data = (row[0], row[1], row[2], bool(row[3])) if row else None
+        if data is None or not data[3]:
+            return None
+        if not verify_password(password, data[1]):
+            return None
+        return User(data[0], data[2], True)
+
+    # ------------------------------------------------------------ sessions
+
+    def create_session(self, username: str, days: float = 7.0) -> str:
+        token = secrets.token_urlsafe(32)
+        expires_at = datetime.now(timezone.utc) + timedelta(days=float(days))
+        with self._lock, self._connection() as conn:
+            self._ensure_schema(conn)
+            with conn.cursor() as cur:
+                cur.execute("SELECT id FROM users WHERE username = %s", (username,))
+                row = cur.fetchone()
+                if row is None:
+                    raise ValueError(f"unknown user: {username}")
+                cur.execute(
+                    "INSERT INTO sessions (token_hash, user_id, expires_at) "
+                    "VALUES (%s, %s, %s)",
+                    (_token_hash(token), row[0], expires_at),
+                )
+        return token
+
+    def user_for_token(self, token: str) -> Optional[User]:
+        if not token:
+            return None
+        now = datetime.now(timezone.utc)
+        with self._connection() as conn:
+            self._ensure_schema(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT s.expires_at, u.username, u.role, u.enabled "
+                    "FROM sessions s JOIN users u ON u.id = s.user_id "
+                    "WHERE s.token_hash = %s",
+                    (_token_hash(token),),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    return None
+                expires_at, username, role, enabled = row[0], row[1], row[2], bool(row[3])
+                if expires_at <= now:
+                    cur.execute(
+                        "DELETE FROM sessions WHERE token_hash = %s",
+                        (_token_hash(token),),
+                    )
+                    return None
+        return User(username, role, enabled)
+
+    def delete_session(self, token: str) -> None:
+        if not token:
+            return
+        with self._lock, self._connection() as conn:
+            self._ensure_schema(conn)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM sessions WHERE token_hash = %s", (_token_hash(token),)
+                )
+
+
+def make_user_store(sqlite_path, database_url: Optional[str] = None):
+    """Postgres when a database URL is configured, else the SQLite store."""
+    if database_url:
+        return PostgresUserStore(database_url)
+    return UserStore(sqlite_path)
 
 
 class LoginLimiter:

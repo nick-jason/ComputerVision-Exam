@@ -30,9 +30,13 @@ class TestEventsApi(unittest.TestCase):
             "confidence": 0.9,
             "duration_s": 2.0,
             "bbox": [0, 0, 10, 10],
-            "snapshot_path": "",
-            "clip_path": "",
+            "snapshot_path": "events/owner/snapshots/a.jpg",
+            "clip_path": "events/owner/clips/a.mp4",
         }
+        (self.owner_dir / "snapshots").mkdir(parents=True, exist_ok=True)
+        (self.owner_dir / "clips").mkdir(parents=True, exist_ok=True)
+        (self.owner_dir / "snapshots" / "a.jpg").write_bytes(b"fake-jpeg")
+        (self.owner_dir / "clips" / "a.mp4").write_bytes(b"fake-mp4")
         (self.owner_dir / "events.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
         (self.owner_dir / "events.csv").write_text("timestamp,track_id\nx,1\n", encoding="utf-8")
 
@@ -77,6 +81,55 @@ class TestEventsApi(unittest.TestCase):
             csv_text = (self.owner_dir / "events.csv").read_text(encoding="utf-8")
             self.assertTrue(csv_text.startswith("timestamp,"))  # header rewritten
             self.assertNotIn("phone_use", csv_text)
+            # Referenced media files are permanently deleted too.
+            self.assertFalse((self.owner_dir / "snapshots" / "a.jpg").exists())
+            self.assertFalse((self.owner_dir / "clips" / "a.mp4").exists())
+
+    def test_clip_stream_endpoint_serves_file(self):
+        import cv2
+        import numpy as np
+
+        clips_dir = self.owner_dir / "clips"
+        clips_dir.mkdir(parents=True, exist_ok=True)
+        clip_path = clips_dir / "test.mp4"
+        writer = cv2.VideoWriter(
+            str(clip_path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64)
+        )
+        self.assertTrue(writer.isOpened())
+        for _ in range(3):
+            writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
+        writer.release()
+
+        with TestClient(self.app) as client:
+            login = client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            self.assertEqual(login.status_code, 200)
+            resp = client.get("/api/files/clips/test.mp4?stream=1")
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.headers["content-type"].startswith("video/mp4"))
+            self.assertGreater(len(resp.content), 0)
+
+    def test_owner_can_delete_single_event(self):
+        with TestClient(self.app) as client:
+            login = client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            self.assertEqual(login.status_code, 200)
+
+            events = client.get("/api/events").json()["events"]
+            self.assertEqual(len(events), 1)
+            event_id = events[0]["id"]
+            self.assertTrue(event_id)
+
+            self.assertEqual(
+                client.request("DELETE", "/api/events/does-not-exist").status_code, 404
+            )
+            resp = client.request("DELETE", f"/api/events/{event_id}")
+            self.assertEqual(resp.status_code, 200)
+
+            self.assertEqual(client.get("/api/events").json()["events"], [])
+            self.assertEqual(
+                (self.owner_dir / "events.jsonl").read_text(encoding="utf-8"), ""
+            )
+            self.assertFalse((self.owner_dir / "snapshots" / "a.jpg").exists())
+            self.assertFalse((self.owner_dir / "clips" / "a.mp4").exists())
 
     def test_clear_requires_owner(self):
         with TestClient(self.app) as client:

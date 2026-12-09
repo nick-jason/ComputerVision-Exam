@@ -30,7 +30,9 @@ from src.behaviors import (
     interaction_pairs,
     phone_near_person,
     phone_use,
+    sleeping,
     talking,
+    walking,
 )
 from src.alerts import Alerter
 from src.capture import FrameSource
@@ -61,7 +63,7 @@ DEFAULTS: dict[str, Any] = {
         "cudnn_benchmark": False,
         "max_face_tracks": 2,
     },
-    "tracking": {"tracker": "bytetrack.yaml", "window_s": 3.0, "stale_s": 2.0},
+    "tracking": {"tracker": "bytetrack.yaml", "window_s": 10.0, "stale_s": 2.0},
     "thresholds": {
         "kpt_conf": 0.5,
         "head_motion": 0.10,
@@ -80,6 +82,14 @@ DEFAULTS: dict[str, Any] = {
         "talking_peak": 0.22,
         "interaction_gap": 0.5,
         "interaction_hold_s": 1.0,
+        "sleeping_window_s": 5.0,
+        "sleep_min_duration_s": 4.0,
+        "sleep_still_threshold": 0.10,
+        "sleep_posture_fraction": 0.8,
+        "walking_window_s": 1.2,
+        "walking_min_duration_s": 1.2,
+        "walking_speed": 0.12,
+        "walking_gait": 0.6,
     },
     "events": {
         "onset_s": {
@@ -89,6 +99,8 @@ DEFAULTS: dict[str, Any] = {
             "phone_use": 1.5,
             "talking": 1.0,
             "interaction": 1.0,
+            "sleeping": 0.5,
+            "walking": 0.5,
         },
         "release_s": 0.5,
         "cooldown_s": 4.0,
@@ -166,7 +178,10 @@ def evaluate_behaviors(
     next to the track ID; the map uses canonical names (``head_motion``…)
     with the person's pose confidence as the value.
     """
-    counts = {"head": 0, "body": 0, "hand": 0, "phone": 0, "talk": 0, "interact": 0}
+    counts = {
+        "head": 0, "body": 0, "hand": 0, "phone": 0, "talk": 0,
+        "interact": 0, "sleep": 0, "walk": 0,
+    }
     tags_by_track: dict[int, list[str]] = {}
     for track_id, state in tracker.tracks.items():
         tags: list[str] = []
@@ -210,6 +225,26 @@ def evaluate_behaviors(
         ).active:
             tags.append("TALK")
             counts["talk"] += 1
+        if sleeping(
+            state,
+            kpt_conf=kpt_conf,
+            window_s=float(thresholds.get("sleeping_window_s", 5.0)),
+            min_duration_s=float(thresholds.get("sleep_min_duration_s", 4.0)),
+            still_threshold=float(thresholds.get("sleep_still_threshold", 0.10)),
+            posture_fraction=float(thresholds.get("sleep_posture_fraction", 0.8)),
+        ).active:
+            tags.append("SLEEP")
+            counts["sleep"] += 1
+        if walking(
+            state,
+            kpt_conf=kpt_conf,
+            window_s=float(thresholds.get("walking_window_s", 1.2)),
+            min_duration_s=float(thresholds.get("walking_min_duration_s", 1.2)),
+            speed_threshold=float(thresholds.get("walking_speed", 0.12)),
+            gait_threshold=float(thresholds.get("walking_gait", 0.6)),
+        ).active:
+            tags.append("WALK")
+            counts["walk"] += 1
         if tags:
             tags_by_track[int(track_id)] = tags
 
@@ -238,6 +273,8 @@ def evaluate_behaviors(
         "PHONE": "phone_use",
         "TALK": "talking",
         "INTERACT": "interaction",
+        "SLEEP": "sleeping",
+        "WALK": "walking",
     }
     active_map: dict[int, dict[str, float]] = {}
     for track_id, tags in tags_by_track.items():
@@ -348,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     beh_kpt_conf = float(thresholds.get("kpt_conf", kpt_conf))
     track_cfg = config.get("tracking", {})
     tracks = TrackManager(
-        window_s=float(track_cfg.get("window_s", 3.0)),
+        window_s=float(track_cfg.get("window_s", 10.0)),
         stale_s=float(track_cfg.get("stale_s", 2.0)),
     )
 
@@ -468,6 +505,8 @@ def main(argv: list[str] | None = None) -> int:
         "phone": 0,
         "talk": 0,
         "interact": 0,
+        "sleep": 0,
+        "walk": 0,
     }
     frames = 0
     infer_ms = 0.0
@@ -567,7 +606,8 @@ def main(argv: list[str] | None = None) -> int:
                     f'motion head {behavior_counts["head"]} '
                     f'body {behavior_counts["body"]} hand {behavior_counts["hand"]}',
                     f'phone {behavior_counts["phone"]} talk {behavior_counts["talk"]} '
-                    f'interact {behavior_counts["interact"]}',
+                    f'interact {behavior_counts["interact"]} sleep {behavior_counts["sleep"]} '
+                    f'walk {behavior_counts["walk"]}',
                 ]
                 if async_pose is not None:
                     stale = f"{seq - result_seq}f" if result_seq >= 0 else "-"
@@ -632,7 +672,8 @@ def main(argv: list[str] | None = None) -> int:
                     f"H{behavior_counts['head']} B{behavior_counts['body']} "
                     f"HAND{behavior_counts['hand']} "
                     f"P{behavior_counts['phone']} T{behavior_counts['talk']} "
-                    f"I{behavior_counts['interact']}"
+                    f"I{behavior_counts['interact']} "
+                    f"SL{behavior_counts['sleep']} WK{behavior_counts['walk']}"
                 )
                 debug = ""
                 if args.profile and detections and detections[0].track_id is not None:
@@ -665,11 +706,28 @@ def main(argv: list[str] | None = None) -> int:
                             threshold=float(thresholds.get("hand_to_body", 0.35)),
                             hold_s=float(thresholds.get("hand_hold_s", 1.0)),
                         )
+                        sleep_result = sleeping(
+                            state0,
+                            kpt_conf=beh_kpt_conf,
+                            window_s=float(thresholds.get("sleeping_window_s", 5.0)),
+                            min_duration_s=float(thresholds.get("sleep_min_duration_s", 4.0)),
+                            still_threshold=float(thresholds.get("sleep_still_threshold", 0.10)),
+                            posture_fraction=float(thresholds.get("sleep_posture_fraction", 0.8)),
+                        )
+                        walk_result = walking(
+                            state0,
+                            kpt_conf=beh_kpt_conf,
+                            window_s=float(thresholds.get("walking_window_s", 1.2)),
+                            min_duration_s=float(thresholds.get("walking_min_duration_s", 1.2)),
+                            speed_threshold=float(thresholds.get("walking_speed", 0.12)),
+                            gait_threshold=float(thresholds.get("walking_gait", 0.6)),
+                        )
                         debug = (
                             f" mar={mar_str}"
                             f" face_n={len(state0.face_window(3.0))}"
                             f' talk="{talk_result.detail}"'
                             f' hand_score={hand_result.score:.2f} hand="{hand_result.detail}"'
+                            f' sleep="{sleep_result.detail}" walk="{walk_result.detail}"'
                             f" phone_n={len(state0.phone_window(1.5))}"
                             f" phone_near_n={phone_near_count}"
                             f" phone_latest={phone_latest.near if phone_latest else '-'}"

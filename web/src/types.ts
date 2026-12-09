@@ -36,6 +36,7 @@ export interface FrameResult {
 }
 
 export interface EventRow {
+  id?: string;
   timestamp: string;
   ended_at?: string;
   track_id: number;

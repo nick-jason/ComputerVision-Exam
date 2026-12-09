@@ -21,18 +21,23 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import hashlib
 import json
 import os
+import shutil
+import subprocess
 import sys
 import threading
 import time
+import uuid
+from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -41,11 +46,55 @@ from src.device import configure_torch, describe, resolve_device
 from src.logger import CSV_FIELDS
 from src.models import FaceEngine, ObjectEngine, PoseEngine
 from src.pipeline import PipelineEngine
-from src.web.auth import LoginLimiter, User, UserStore
+from src.web.auth import LoginLimiter, User, UserStore, make_user_store
+from src.web.events_db import PostgresEventWriter
 from src.web.service import FrameService, decode_jpeg
+from src.web.storage import (
+    StorageUploadQueue,
+    SupabaseStorageUploader,
+    storage_key_for_local_path,
+)
 
 COOKIE_NAME = "lcv_session"
 MAX_FRAME_BYTES = 2_000_000
+
+
+def _event_row_id(row: dict) -> str:
+    """Stable id for a file-backed log row (DB rows use their uuid id)."""
+    canonical = json.dumps(row, sort_keys=True, default=str)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
+
+_FFMPEG_ENCODER: Optional[str] = None
+_FFMPEG_ENCODER_CHECKED = False
+
+
+def _ffmpeg_video_encoder() -> Optional[str]:
+    """ffmpeg H.264 encoder name if available (cached), else None.
+
+    Used to transcode older mp4v clips on serve so they are playable in
+    browsers (Chrome/Edge/Safari don't decode MPEG-4 Part 2)."""
+    global _FFMPEG_ENCODER, _FFMPEG_ENCODER_CHECKED
+    if _FFMPEG_ENCODER_CHECKED:
+        return _FFMPEG_ENCODER
+    _FFMPEG_ENCODER_CHECKED = True
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    try:
+        proc = subprocess.run(
+            [ffmpeg, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        return None
+    output = proc.stdout or ""
+    if "libx264" in output:
+        _FFMPEG_ENCODER = "libx264"
+    elif "libopenh264" in output:
+        _FFMPEG_ENCODER = "libopenh264"
+    return _FFMPEG_ENCODER
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -70,6 +119,11 @@ class AppState:
     cors_origins: list[str] = field(default_factory=list)
     # One-click login buttons (local testing only; bypasses passwords).
     quick_login_enabled: bool = False
+    # Supabase wiring (all optional; unset -> SQLite/local-file fallbacks).
+    database_url: Optional[str] = None
+    supabase_url: str = ""
+    service_role_key: str = ""
+    storage_bucket: str = "event-media"
 
     @property
     def web_cfg(self) -> dict:
@@ -158,6 +212,20 @@ def make_frame_service(state: AppState, user: User, pipeline: Any) -> FrameServi
     inference_cfg = state.config.get("inference", {}) or {}
     thresholds = state.config.get("thresholds", {}) or {}
     recording_cfg = state.config.get("recording", {}) or {}
+    event_writer = (
+        PostgresEventWriter(state.database_url, username=user.username)
+        if state.database_url
+        else None
+    )
+    storage_queue = (
+        StorageUploadQueue(
+            SupabaseStorageUploader(
+                state.supabase_url, state.service_role_key, state.storage_bucket
+            )
+        )
+        if state.supabase_url and state.service_role_key
+        else None
+    )
     return FrameService(
         pipeline,
         thresholds=thresholds,
@@ -171,6 +239,8 @@ def make_frame_service(state: AppState, user: User, pipeline: Any) -> FrameServi
         track_cfg=state.config.get("tracking", {}) or {},
         save_snapshots=bool(recording_cfg.get("save_snapshots", True)),
         save_clips=bool(recording_cfg.get("save_clips", True)),
+        event_db_writer=event_writer,
+        storage_queue=storage_queue,
     )
 
 
@@ -197,8 +267,12 @@ def create_app(
     if config is None:
         config = load_config("config.yaml")
     web_cfg = config.get("web", {}) or {}
+    database_url = os.environ.get("SUPABASE_DATABASE_URL", "").strip() or None
     if auth is None:
-        auth = UserStore(Path(str(web_cfg.get("data_dir", "data"))) / "auth.db")
+        auth = make_user_store(
+            Path(str(web_cfg.get("data_dir", "data"))) / "auth.db",
+            database_url,
+        )
 
     cookie_samesite = os.environ.get("LCV_COOKIE_SAMESITE", "lax").strip().lower() or "lax"
     cookie_secure = _env_bool("LCV_COOKIE_SECURE", False) or cookie_samesite == "none"
@@ -217,6 +291,11 @@ def create_app(
         showcase_max_s=float(web_cfg.get("showcase_session_max_s", 300)),
         cors_origins=cors_origins,
         quick_login_enabled=_env_bool("LCV_ALLOW_QUICK_LOGIN", False),
+        database_url=database_url,
+        supabase_url=os.environ.get("SUPABASE_URL", "").strip().rstrip("/"),
+        service_role_key=os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip(),
+        storage_bucket=os.environ.get("SUPABASE_STORAGE_BUCKET", "event-media").strip()
+        or "event-media",
     )
 
     app = FastAPI(title="LiveComputerVision Web")
@@ -323,11 +402,58 @@ def create_app(
             return None
         return f"/api/files/{rel.as_posix()}"
 
+    def _events_from_database(usr: User, limit: int) -> list[dict]:
+        import psycopg
+
+        with closing(psycopg.connect(state.database_url)) as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT e.id, e.behavior, e.track_id, e.confidence, e.duration_s, e.bbox,
+                           e.started_at, e.ended_at, e.snapshot_path, e.clip_path,
+                           e.snapshot_storage_path, e.clip_storage_path
+                    FROM events e JOIN users u ON u.id = e.user_id
+                    WHERE u.username = %s
+                    ORDER BY e.started_at DESC
+                    LIMIT %s
+                    """,
+                    (usr.username, int(limit)),
+                )
+                rows = cur.fetchall()
+        events: list[dict] = []
+        for r in rows:
+            started = r[6]
+            ended = r[7]
+            events.append(
+                {
+                    "id": str(r[0]),
+                    "timestamp": started.isoformat(timespec="seconds") if started else "",
+                    "ended_at": ended.isoformat(timespec="seconds") if ended else None,
+                    "track_id": int(r[2]),
+                    "behavior": str(r[1]),
+                    "confidence": float(r[3] or 0.0),
+                    "duration_s": float(r[4] or 0.0),
+                    "bbox": [int(v) for v in (r[5] or [])],
+                    "snapshot_path": str(r[8] or ""),
+                    "clip_path": str(r[9] or ""),
+                    "snapshot_storage_path": str(r[10] or ""),
+                    "clip_storage_path": str(r[11] or ""),
+                    "snapshot_url": _file_url(str(r[8] or "")),
+                    "clip_url": _file_url(str(r[9] or "")),
+                }
+            )
+        return events
+
     @app.get("/api/events")
     def list_events(request: Request, limit: int = Query(50, ge=1, le=500)) -> dict:
         user = current_user(request)
         if user.role != "owner":
             raise HTTPException(status_code=403, detail="events are owner-only")
+        if state.database_url:
+            try:
+                return {"events": _events_from_database(user, limit)}
+            except Exception as exc:
+                print(f"[web] events DB read failed, falling back to files: {exc}", file=sys.stderr, flush=True)
         jsonl_path = state.owner_output_dir / "events.jsonl"
         events: list[dict] = []
         if jsonl_path.exists():
@@ -342,6 +468,7 @@ def create_app(
                     continue
             for row in reversed(rows[-limit:]):
                 row = dict(row)
+                row["id"] = _event_row_id(row)
                 row["snapshot_url"] = _file_url(str(row.get("snapshot_path", "")))
                 row["clip_url"] = _file_url(str(row.get("clip_path", "")))
                 events.append(row)
@@ -349,20 +476,276 @@ def create_app(
 
     @app.delete("/api/events")
     def clear_events(request: Request) -> dict:
-        """Truncate the owner's saved event log (jsonl cleared, csv header
-        rewritten). Snapshot/clip files on disk are kept."""
+        """Permanently delete the owner's logs everywhere: DB event rows,
+        their Storage objects, the local snapshot/clip files they reference,
+        and the local jsonl/csv (truncated, header rewritten). Irreversible."""
         user = current_user(request)
         if user.role != "owner":
             raise HTTPException(status_code=403, detail="events are owner-only")
         owner_dir = state.owner_output_dir
+        storage_keys: list[str] = []
+        local_targets: list[Path] = []
+
+        def collect_local(raw_path) -> None:
+            if not raw_path:
+                return
+            parts = Path(str(raw_path)).parts
+            target = None
+            for marker in ("snapshots", "clips"):
+                if marker in parts:
+                    idx = parts.index(marker)
+                    if idx + 1 < len(parts):
+                        target = owner_dir / marker / parts[idx + 1]
+                    break
+            if target is None:
+                try:
+                    target = owner_dir / Path(str(raw_path)).relative_to(state.owner_output_dir)
+                except ValueError:
+                    target = owner_dir / Path(str(raw_path)).name
+            local_targets.append(target)
+
+        # Local log rows (covers pre-database history too) reference files.
+        jsonl_path = owner_dir / "events.jsonl"
+        if jsonl_path.is_file():
+            for line in jsonl_path.read_text(encoding="utf-8").splitlines():
+                try:
+                    row = json.loads(line)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if isinstance(row, dict):
+                    collect_local(row.get("snapshot_path", ""))
+                    collect_local(row.get("clip_path", ""))
+
+        if state.database_url:
+            try:
+                import psycopg
+
+                with closing(psycopg.connect(state.database_url)) as conn:
+                    with conn:
+                        with conn.cursor() as cur:
+                            cur.execute(
+                                "SELECT snapshot_path, clip_path, "
+                                "snapshot_storage_path, clip_storage_path "
+                                "FROM events e JOIN users u ON u.id = e.user_id "
+                                "WHERE u.username = %s",
+                                (user.username,),
+                            )
+                            for snap_path, clip_path, snap_key, clip_key in cur.fetchall():
+                                collect_local(snap_path)
+                                collect_local(clip_path)
+                                if snap_key:
+                                    storage_keys.append(str(snap_key))
+                                if clip_key:
+                                    storage_keys.append(str(clip_key))
+                            cur.execute(
+                                "DELETE FROM events WHERE user_id = "
+                                "(SELECT id FROM users WHERE username = %s)",
+                                (user.username,),
+                            )
+            except Exception as exc:
+                print(f"[web] events DB clear failed: {exc}", file=sys.stderr, flush=True)
+                raise HTTPException(status_code=502, detail="database clear failed; log kept")
+
         owner_dir.mkdir(parents=True, exist_ok=True)
         (owner_dir / "events.jsonl").write_text("", encoding="utf-8")
         with open(owner_dir / "events.csv", "w", newline="", encoding="utf-8") as handle:
             csv.DictWriter(handle, fieldnames=CSV_FIELDS).writeheader()
-        return {"ok": True}
+
+        deleted_files = 0
+        owner_resolved = owner_dir.resolve()
+        for target in dict.fromkeys(local_targets):
+            try:
+                resolved = target.resolve()
+                if resolved.is_relative_to(owner_resolved) and resolved.is_file():
+                    resolved.unlink(missing_ok=True)
+                    deleted_files += 1
+            except OSError as exc:
+                print(f"[web] could not delete local media {target}: {exc}", file=sys.stderr, flush=True)
+
+        if storage_keys and state.supabase_url and state.service_role_key:
+            SupabaseStorageUploader(
+                state.supabase_url, state.service_role_key, state.storage_bucket
+            ).delete_objects(storage_keys)
+        return {
+            "ok": True,
+            "deleted_local_files": deleted_files,
+            "deleted_storage_objects": len(storage_keys),
+        }
+
+    @app.delete("/api/events/{event_id}")
+    def delete_event(event_id: str, request: Request) -> dict:
+        """Permanently delete ONE owner event: its DB row (or local log line),
+        Storage objects, and local snapshot/clip files."""
+        user = current_user(request)
+        if user.role != "owner":
+            raise HTTPException(status_code=403, detail="events are owner-only")
+        owner_dir = state.owner_output_dir
+        storage_keys: list[str] = []
+        local_targets: list[Path] = []
+
+        def collect_local(raw_path) -> None:
+            if not raw_path:
+                return
+            parts = Path(str(raw_path)).parts
+            target = None
+            for marker in ("snapshots", "clips"):
+                if marker in parts:
+                    idx = parts.index(marker)
+                    if idx + 1 < len(parts):
+                        target = owner_dir / marker / parts[idx + 1]
+                    break
+            if target is None:
+                try:
+                    target = owner_dir / Path(str(raw_path)).relative_to(state.owner_output_dir)
+                except ValueError:
+                    target = owner_dir / Path(str(raw_path)).name
+            local_targets.append(target)
+
+        def remove_local_entries(snap_path: str, clip_path: str, track_id, behavior: str) -> None:
+            jsonl_path = owner_dir / "events.jsonl"
+            if jsonl_path.is_file():
+                kept: list[str] = []
+                removed = False
+                for line in jsonl_path.read_text(encoding="utf-8").splitlines():
+                    if not removed and line.strip():
+                        try:
+                            parsed = json.loads(line)
+                        except json.JSONDecodeError:
+                            parsed = None
+                        if (
+                            isinstance(parsed, dict)
+                            and str(parsed.get("snapshot_path", "")) == snap_path
+                            and str(parsed.get("clip_path", "")) == clip_path
+                            and int(parsed.get("track_id", -1) or -1) == int(track_id)
+                            and str(parsed.get("behavior", "")) == behavior
+                        ):
+                            removed = True
+                            continue
+                    kept.append(line)
+                if removed:
+                    jsonl_path.write_text(
+                        ("\n".join(kept) + "\n") if kept else "", encoding="utf-8"
+                    )
+            csv_path = owner_dir / "events.csv"
+            if csv_path.is_file():
+                try:
+                    with open(csv_path, newline="", encoding="utf-8") as handle:
+                        csv_rows = list(csv.DictReader(handle))
+                except Exception:
+                    csv_rows = []
+                for idx, csv_row in enumerate(csv_rows):
+                    if (
+                        str(csv_row.get("snapshot_path", "") or "") == snap_path
+                        and str(csv_row.get("clip_path", "") or "") == clip_path
+                        and str(csv_row.get("track_id", "")) == str(track_id)
+                        and str(csv_row.get("behavior", "") or "") == behavior
+                    ):
+                        del csv_rows[idx]
+                        try:
+                            with open(csv_path, "w", newline="", encoding="utf-8") as handle:
+                                writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
+                                writer.writeheader()
+                                writer.writerows(csv_rows)
+                        except Exception as exc:
+                            print(f"[web] csv rewrite after delete failed: {exc}", file=sys.stderr, flush=True)
+                        break
+
+        def delete_local_files() -> int:
+            deleted = 0
+            owner_resolved = owner_dir.resolve()
+            for target in dict.fromkeys(local_targets):
+                try:
+                    resolved = target.resolve()
+                    if resolved.is_relative_to(owner_resolved) and resolved.is_file():
+                        resolved.unlink(missing_ok=True)
+                        deleted += 1
+                except OSError as exc:
+                    print(f"[web] could not delete local media {target}: {exc}", file=sys.stderr, flush=True)
+            return deleted
+
+        deleted = False
+        if state.database_url:
+            try:
+                uuid.UUID(event_id)
+                is_uuid = True
+            except ValueError:
+                is_uuid = False
+            if is_uuid:
+                db_row = None
+                try:
+                    import psycopg
+
+                    with closing(psycopg.connect(state.database_url)) as conn:
+                        with conn:
+                            with conn.cursor() as cur:
+                                cur.execute(
+                                    "SELECT e.track_id, e.behavior, e.snapshot_path, e.clip_path, "
+                                    "e.snapshot_storage_path, e.clip_storage_path "
+                                    "FROM events e JOIN users u ON u.id = e.user_id "
+                                    "WHERE e.id = %s AND u.username = %s",
+                                    (event_id, user.username),
+                                )
+                                db_row = cur.fetchone()
+                                if db_row is not None:
+                                    cur.execute(
+                                        "DELETE FROM events WHERE id = %s AND user_id = "
+                                        "(SELECT id FROM users WHERE username = %s)",
+                                        (event_id, user.username),
+                                    )
+                except Exception as exc:
+                    print(f"[web] events DB delete failed: {exc}", file=sys.stderr, flush=True)
+                    raise HTTPException(status_code=502, detail="database delete failed; log kept")
+                if db_row is not None:
+                    track_id, behavior, snap_path, clip_path, snap_key, clip_key = db_row
+                    collect_local(snap_path)
+                    collect_local(clip_path)
+                    if snap_key:
+                        storage_keys.append(str(snap_key))
+                    if clip_key:
+                        storage_keys.append(str(clip_key))
+                    remove_local_entries(str(snap_path or ""), str(clip_path or ""), track_id, str(behavior or ""))
+                    deleted = True
+
+        if not deleted:
+            jsonl_path = owner_dir / "events.jsonl"
+            matched = None
+            if jsonl_path.is_file():
+                for line in jsonl_path.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(parsed, dict) and _event_row_id(parsed) == event_id:
+                        matched = parsed
+                        break
+            if matched is None:
+                raise HTTPException(status_code=404, detail="event not found")
+            snap_path = str(matched.get("snapshot_path", "") or "")
+            clip_path = str(matched.get("clip_path", "") or "")
+            collect_local(snap_path)
+            collect_local(clip_path)
+            if state.supabase_url and state.service_role_key:
+                for raw in (snap_path, clip_path):
+                    if raw:
+                        storage_keys.append(
+                            storage_key_for_local_path(raw, owner_dir.name or "owner")
+                        )
+            remove_local_entries(
+                snap_path, clip_path, matched.get("track_id", 0), str(matched.get("behavior", ""))
+            )
+            deleted = True
+
+        deleted_files = delete_local_files()
+        if storage_keys and state.supabase_url and state.service_role_key:
+            SupabaseStorageUploader(
+                state.supabase_url, state.service_role_key, state.storage_bucket
+            ).delete_objects(storage_keys)
+        return {"ok": True, "id": event_id, "deleted_local_files": deleted_files}
 
     @app.get("/api/files/{file_path:path}")
-    def serve_file(file_path: str, request: Request) -> FileResponse:
+    def serve_file(file_path: str, request: Request):
         user = current_user(request)
         if user.role != "owner":
             raise HTTPException(status_code=403, detail="files are owner-only")
@@ -370,6 +753,42 @@ def create_app(
         target = (owner_dir / file_path).resolve()
         if not target.is_relative_to(owner_dir) or not target.is_file():
             raise HTTPException(status_code=404, detail="file not found")
+        # Browser playback: ?stream=1 transcodes (older mp4v clips) to
+        # H.264 MP4 on the fly via ffmpeg when available; otherwise the
+        # original file is served as-is (new clips are recorded H.264-first).
+        if target.suffix.lower() == ".mp4" and request.query_params.get("stream") == "1":
+            encoder = _ffmpeg_video_encoder()
+            ffmpeg = shutil.which("ffmpeg")
+            if encoder and ffmpeg:
+                command = [
+                    ffmpeg, "-v", "error", "-i", str(target),
+                    "-an", "-c:v", encoder, "-preset", "veryfast", "-crf", "23",
+                    "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                    "-f", "mp4", "-",
+                ]
+                proc = subprocess.Popen(
+                    command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+                )
+                if proc.stdout is not None:
+
+                    def generate():
+                        try:
+                            while True:
+                                chunk = proc.stdout.read(64 * 1024)
+                                if not chunk:
+                                    break
+                                yield chunk
+                        finally:
+                            if proc.poll() is None:
+                                proc.terminate()
+
+                    return StreamingResponse(
+                        generate(),
+                        media_type="video/mp4",
+                        headers={
+                            "Content-Disposition": f'inline; filename="{target.name}"'
+                        },
+                    )
         return FileResponse(target)
 
     @app.websocket("/ws/stream")
@@ -520,10 +939,35 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
+    try:
+        from dotenv import load_dotenv
+
+        load_dotenv()
+    except Exception:
+        pass
     config = load_config(args.config)
     web_cfg = config.get("web", {}) or {}
-    auth = UserStore(Path(str(web_cfg.get("data_dir", "data"))) / "auth.db")
-    _seed_users(auth)
+    database_url = os.environ.get("SUPABASE_DATABASE_URL", "").strip() or None
+    sqlite_path = Path(str(web_cfg.get("data_dir", "data"))) / "auth.db"
+    auth = make_user_store(sqlite_path, database_url)
+    try:
+        _seed_users(auth)
+    except Exception as exc:
+        if not database_url:
+            raise
+        # Unreachable database (e.g. the IPv6-only direct host on an IPv4
+        # network) must not kill the local server: fall back to SQLite and
+        # local files for this run, with a loud warning.
+        print(
+            f"[web] WARNING: Supabase database unreachable ({exc}); "
+            "falling back to SQLite auth + local event files for this run. "
+            "Check SUPABASE_DATABASE_URL (use the Session pooler URI).",
+            file=sys.stderr,
+            flush=True,
+        )
+        os.environ["SUPABASE_DATABASE_URL"] = ""
+        auth = make_user_store(sqlite_path, None)
+        _seed_users(auth)
     uvicorn.run(create_app(config, auth), host=args.host, port=args.port)
     return 0
 

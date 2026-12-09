@@ -87,9 +87,25 @@ export async function clearEvents(): Promise<void> {
   }
 }
 
+export async function deleteEvent(id: string): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/events/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Could not delete event (${response.status})`));
+  }
+}
+
 export function fileUrl(path: string | null | undefined): string | undefined {
   if (!path) return undefined;
   return `${API_BASE}${path}`;
+}
+
+/** Clip URL that asks the server to transcode to browser-playable H.264. */
+export function streamFileUrl(path: string | null | undefined): string | undefined {
+  const url = fileUrl(path);
+  return url ? `${url}?stream=1` : undefined;
 }
 
 export function streamUrl(): string {

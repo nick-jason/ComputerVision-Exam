@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
 import threading
 from pathlib import Path
 
@@ -36,14 +37,22 @@ class EventLogger:
     Events without a clip are written immediately. Safe to call per event.
     """
 
-    def __init__(self, output_dir: str = "events", enabled: bool = True) -> None:
+    def __init__(
+        self, output_dir: str = "events", enabled: bool = True, db_writer=None, db_only: bool = False
+    ) -> None:
         self.enabled = bool(enabled)
+        # Optional callable(payload_dict) for writing rows to a database
+        # (web Stage 2). With db_only=True the database is primary: local
+        # files are written only as a fallback when the DB insert fails.
+        # Failures are logged, never raised into recording.
+        self._db_writer = db_writer
+        self._db_only = bool(db_only and db_writer is not None)
         self.output_dir = Path(output_dir)
         self.csv_path = self.output_dir / "events.csv"
         self.jsonl_path = self.output_dir / "events.jsonl"
         self._lock = threading.Lock()
         self._pending_groups: dict[str, list[FinishedEvent]] = {}
-        if self.enabled:
+        if self.enabled and not self._db_only:
             self.output_dir.mkdir(parents=True, exist_ok=True)
             if not self.csv_path.exists():
                 with open(self.csv_path, "w", newline="", encoding="utf-8") as handle:
@@ -111,7 +120,20 @@ class EventLogger:
             "snapshot_path": record.snapshot_path,
             "clip_path": record.clip_path,
         }
+        saved_to_db = False
+        if self._db_writer is not None:
+            try:
+                self._db_writer(payload)
+                saved_to_db = True  # False only means duplicate/conflict: already in DB
+            except Exception as exc:  # never fatal: fall back to local files below
+                print(f"[logger] db writer failed (local log fallback): {exc}", file=sys.stderr, flush=True)
+        if saved_to_db and self._db_only:
+            return
         with self._lock:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            if not self.csv_path.exists():
+                with open(self.csv_path, "w", newline="", encoding="utf-8") as handle:
+                    csv.DictWriter(handle, fieldnames=CSV_FIELDS).writeheader()
             with open(self.csv_path, "a", newline="", encoding="utf-8") as handle:
                 csv.DictWriter(handle, fieldnames=CSV_FIELDS).writerow(row)
             with open(self.jsonl_path, "a", encoding="utf-8") as handle:

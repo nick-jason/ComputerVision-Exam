@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.web.auth import LoginLimiter, UserStore  # noqa: E402
+from src.web.auth import LoginLimiter, PostgresUserStore, UserStore, make_user_store  # noqa: E402
 
 
 class TestUserStore(unittest.TestCase):
@@ -47,6 +47,14 @@ class TestUserStore(unittest.TestCase):
         self.assertIsNone(self.store.get_by_role("no-such-role"))
         self.store.set_enabled("showcase", False)
         self.assertIsNone(self.store.get_by_role("showcase"))
+
+    def test_make_user_store_backend_selection(self):
+        # Selection only -- construction must not connect (checked lazily).
+        self.assertIsInstance(
+            make_user_store(Path(self._tmp.name) / "x.db", None), UserStore
+        )
+        pg_store = make_user_store(Path(self._tmp.name) / "x.db", "postgresql://fake")
+        self.assertIsInstance(pg_store, PostgresUserStore)
 
     def test_disabled_user_cannot_login(self):
         self.store.set_enabled("showcase", False)

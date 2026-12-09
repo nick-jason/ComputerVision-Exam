@@ -31,6 +31,7 @@ from ..logger import EventLogger
 from ..overlay import draw_phone_boxes, draw_pose
 from ..recorder import Recorder
 from ..tracking import TrackManager
+from .storage import StorageUploadQueue, storage_key_for_local_path
 
 # Globally monotonic submit sequence across sessions: the shared pipeline
 # worker's latest() may still hold the previous session's last result, and
@@ -78,6 +79,8 @@ class FrameService:
         track_cfg: Optional[dict] = None,
         save_snapshots: bool = True,
         save_clips: bool = True,
+        event_db_writer=None,
+        storage_queue: Optional[StorageUploadQueue] = None,
     ) -> None:
         self.pipeline = pipeline
         self.thresholds = dict(thresholds or {})
@@ -89,6 +92,7 @@ class FrameService:
         )
         self.record_enabled = bool(record_enabled)
         self.output_dir = str(output_dir)
+        self._storage_owner = Path(output_dir).name or "owner"
 
         track_cfg = track_cfg or {}
         self.tracks = TrackManager(
@@ -115,9 +119,18 @@ class FrameService:
             enabled=self.record_enabled and (self.save_snapshots or self.save_clips),
             max_clip_s=float(recording_cfg.get("max_clip_s", 30.0)),
             snapshot_coalesce_s=float(recording_cfg.get("snapshot_coalesce_s", 2.0)),
+            on_clip_written=self._enqueue_clip_upload
+            if storage_queue is not None
+            else None,
         )
+        self._storage_queue = storage_queue
         self.event_logger = EventLogger(
-            output_dir=self.output_dir, enabled=self.record_enabled
+            output_dir=self.output_dir,
+            enabled=self.record_enabled,
+            db_writer=event_db_writer if self.record_enabled else None,
+            # Database-primary logging when Supabase is configured; local
+            # files only as a fallback if an insert fails.
+            db_only=event_db_writer is not None,
         )
         alerts_cfg = alerts_cfg or {}
         # No local beep on the server: the browser beeps on ALERT payloads.
@@ -279,6 +292,13 @@ class FrameService:
             "record_enabled": self.record_enabled,
         }
 
+    def _enqueue_clip_upload(self, clip_path: str) -> None:
+        if self._storage_queue is None:
+            return
+        self._storage_queue.enqueue(
+            clip_path, storage_key_for_local_path(clip_path, self._storage_owner)
+        )
+
     def _record(self, detections, frame, frame_time, started, finished, annotations) -> None:
         """Desktop-parity recording: overlay is drawn on a copy, then the
         recorder ring/snapshots/clips and logger run exactly as in app.py."""
@@ -300,6 +320,13 @@ class FrameService:
                     event.started_wall,
                     start_perf=event.started_perf,
                 )
+                if event.snapshot_path and self._storage_queue is not None:
+                    self._storage_queue.enqueue(
+                        event.snapshot_path,
+                        storage_key_for_local_path(
+                            event.snapshot_path, self._storage_owner
+                        ),
+                    )
             if self.save_clips:
                 event.clip_path = self.recorder.start_clip(
                     event.behavior,
@@ -331,6 +358,11 @@ class FrameService:
             self.recorder.stop(timeout=5.0)
         except Exception:
             pass
+        if self._storage_queue is not None:
+            try:
+                self._storage_queue.stop(timeout=10.0)
+            except Exception:
+                pass
         if self.record_enabled:
             try:
                 self.event_logger.flush_pending_groups()

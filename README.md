@@ -5,7 +5,9 @@ Webcam pose estimation with **YOLO26n-pose**, built milestone by milestone from
 
 **Current status: M0–M4 complete and user-verified on live camera.** M1 pose
 overlay + HUD (FP16 `quantize=16`, async inference); **M2 done** (head/body
-motion, hand-to-body — sustained-motion rules); **M3 done** — phone-use (`P`,
+motion, hand-to-body — sustained-motion rules; **sleeping/walking done**
+(`SLEEP` = sustained lying/head-down stillness heuristic, `WALK` = sustained
+translation+gait); **M3 done** — phone-use (`P`,
 detector box associated to head/torso/wrist), talking (`T`, adaptive
 mouth-cycle heuristic on face landmarks), and two-person interaction (`I`)
 tags; **M4 done** — event state machine (onset/release/cooldown), CSV/JSONL
@@ -76,7 +78,8 @@ What you should see:
 - a yellow `cell phone 0.xx` box whenever the phone detector sees a phone
   (M3; shown even before/without the `PHONE` behavior tag firing)
 - behavior tags next to each track: `HEAD`/`BODY` motion (M2), `HAND` to body
-  (M2), `PHONE`/`TALK` (M3), `INTERACT` pairs (M3)
+  (M2), `PHONE`/`TALK` (M3), `INTERACT` pairs (M3), `SLEEP`/`WALK` posture
+  rules (sustained lying/head-down stillness; sustained translation+gait)
 - `REC` and `ALERT` indicators plus a red/orange ring when an event is being
   recorded or raised (M4)
 - a HUD with FPS, inference time, active device and person count
@@ -108,10 +111,49 @@ the same latest-wins worker policy as the desktop app: under load, stale
 queued frames are dropped rather than processed late. The page layout puts
 the camera/controls on the left (Start analysis, Stop analysis, **Stop
 camera** — stops the camera tracks themselves) and the log on the right:
-owner **Recent events** (saved server log, Refresh + **Clear log**, which
-truncates the log rows but keeps snapshot/clip files; auto-updates every 3s
+owner **Recent events** (saved server log, Refresh + **Delete permanently**,
+which irreversibly deletes the DB rows, Storage objects, and the local
+snapshot/clip files they reference after a type-`DELETE` confirmation;
+auto-updates every 3s
 while logged in) or, for showcase, an in-browser live session log with
-**Clear log** (nothing saved server-side). The desktop `app.py` is unchanged.
+**Clear log** (nothing saved server-side). A top navigation bar switches
+between the **Live** page and a **Logs** page: owner sees all saved events in
+a searchable/filterable, paginated table (snapshot thumbnails + in-page
+viewer for snapshots/clips; clips are transcoded to browser-playable H.264
+on serve when `ffmpeg` is available on the server, and new clips are
+recorded H.264-first; Delete permanently),
+while showcase sees its in-browser session log. Inactive pages stay mounted
+(hidden), so analysis keeps running while you view logs. The desktop
+`app.py` is unchanged.
+
+### Supabase (optional cloud database + storage)
+
+With Supabase configured, the same server uses Postgres for accounts/sessions
+and as the primary store for event log rows (local CSV/JSONL are written only
+if a database insert fails), and uploads snapshot/clip copies to a private
+Storage bucket — local media files remain the playback source, so uploads
+never block analysis. Without it, everything below falls back to SQLite +
+local files.
+
+1. Create a Supabase project and a **private** bucket named `event-media`.
+2. In the dashboard **SQL Editor**, run [`supabase/schema.sql`](supabase/schema.sql)
+   (tables, indexes, RLS locked down, bucket).
+3. Set in the server `.env` (see `.env.example`): `SUPABASE_DATABASE_URL`
+   (Session pooler URI), `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (the
+   **secret/service-role** key, never the publishable/anon key),
+   `SUPABASE_STORAGE_BUCKET=event-media`. Restart the backend — accounts
+   re-seed from `LCV_*` env vars on first Postgres start, so log in with your
+   `.env` passwords afterwards.
+4. Optional history import: `python tools/backfill_supabase.py --upload`
+   (imports `events/owner/events.jsonl`; safely re-runnable, duplicates skipped).
+5. Rollback anytime: unset `SUPABASE_DATABASE_URL` (and restart) → SQLite auth
+   + local files again.
+
+**Delete permanently** (owner, all rows; type-`DELETE` confirmed) — or the
+per-row **Delete** buttons — deletes DB event rows, their Storage objects,
+and the referenced local snapshot/clip files.
+The browser never talks to
+Supabase directly — no Supabase keys in frontend code.
 
 Local development (two terminals; needs Node 18+ for the frontend):
 
@@ -201,8 +243,10 @@ updating the GPU driver/TensorRT.
 | Wrong camera rotation/mirror | The preview is unmirrored by design; mirroring is a display option for later |
 | Web page at `http://127.0.0.1:8000` is 404 / a JSON hint | In dev the backend on `:8000` is API-only — open the frontend at `http://localhost:5173` (`npm run dev` in `web/`). For single-origin serving, `npm run build` in `web/`, then restart `python server.py` |
 | Web analysis delayed/lagging | First connection per server run shows "Loading models…" (model load + first inference). After that, latest-wins dropping keeps analysis current instead of backlogging; check the HUD `infer` (pose) vs `total` (pose+detector+face). If steady `total` is high, restart the backend after changing one of: `cudnn_benchmark: true` (slower startup, faster steady), higher `detect_every_n`, or `--imgsz`/config `imgsz: 480` |
-| Web event log empty or not updating | Only the **owner** account has a saved server log; rows are written when events finish/coalesce and the panel polls every 3s. Showcase shows a browser-only live log and saves nothing. **Clear log** (owner) truncates saved rows; snapshot/clip files are kept |
+| Web event log empty or not updating | Only the **owner** account has a saved server log; rows are written when events finish/coalesce and the panel polls every 3s. Showcase shows a browser-only live log and saves nothing. **Delete permanently** (all rows) or per-row **Delete** (owner) irreversibly deletes saved row(s) plus their Storage copies and local snapshot/clip files |
+| Clip opens in the viewer but shows a black player | The clip is an older MPEG-4 (mp4v) recording, which browsers can't decode. Install `ffmpeg` on the server PC so clips transcode to H.264 on serve (restart backend), or use **Download original** in the viewer and play it in VLC. New recordings prefer H.264 automatically |
 | Quick-login buttons missing | They're only shown when the backend was started with `LCV_ALLOW_QUICK_LOGIN=true` in `.env` (restart backend after changing it). Never enable it on an internet-exposed server |
+| Supabase: login/events fall back to local files, uploads fail | Check the backend terminal logs (`[events-db]` / `[storage]` lines). Usual causes: `SUPABASE_DATABASE_URL` unreachable (use the Session pooler URI; URL-encode special password chars), `supabase/schema.sql` not run yet, or the **publishable/anon** key used instead of the secret/service-role key. Local SQLite/files keep working meanwhile |
 
 ## Layout
 
@@ -217,7 +261,7 @@ src/models.py     YOLO pose/detect wrappers, MediaPipe face engine
 src/pipeline.py   single inference worker: pose + phone + face per frame (O2)
 src/tracking.py   per-track timestamped pose/face/phone history (M2–M3)
 src/geometry.py   pure keypoint geometry helpers, MAR, head crop (M2–M3)
-src/behaviors/    rules: head/body motion, hand-to-body (M2); phone, talking, interaction (M3)
+src/behaviors/    rules: head/body motion, hand-to-body (M2); phone, talking, interaction (M3); sleeping, walking (posture)
 src/events.py     onset/release/cooldown event state machine (M4)
 src/logger.py     events.csv + events.jsonl logging (M4)
 src/recorder.py   snapshots + pre/post-roll clips, background writer (M4)
@@ -228,7 +272,9 @@ requirements.txt  frozen venv versions (pip freeze)
 requirements-web.txt  web extras (fastapi, uvicorn) on top of requirements.txt
 venv/             project virtual environment (gitignored)
 tests/            synthetic-keypoint unit tests (unittest, stdlib only)
+supabase/schema.sql  Supabase tables/RLS/bucket setup (run once in SQL Editor)
 tools/benchmark.py  O0 capture/infer/app benchmarks (see OPTIMIZATION_PLAN.md)
+tools/backfill_supabase.py  import existing owner events/files into Supabase
 models/           downloaded weights (gitignored)
 events/           logs, snapshots, clips (created in M4; web owner data under events/owner/)
 ```

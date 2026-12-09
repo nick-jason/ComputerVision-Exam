@@ -46,8 +46,12 @@ class Recorder:
         enabled: bool = True,
         max_clip_s: float = 30.0,
         snapshot_coalesce_s: float = 2.0,
+        on_clip_written=None,
     ) -> None:
         self.enabled = bool(enabled)
+        # Optional callable(path_str) after a clip file is fully written
+        # (web Stage 3 Storage uploads). Desktop behaviour unchanged.
+        self._on_clip_written = on_clip_written
         self.output_dir = Path(output_dir)
         self.snapshots_dir = self.output_dir / "snapshots"
         self.clips_dir = self.output_dir / "clips"
@@ -217,28 +221,71 @@ class Recorder:
                 break
             path, frames = job  # type: ignore[misc]
             self._write_clip(path, frames)
+            if self._on_clip_written is not None and Path(path).exists():
+                try:
+                    self._on_clip_written(str(path))
+                except Exception as exc:
+                    print(f"[recorder] clip-written callback failed: {exc}", file=sys.stderr, flush=True)
+
+    # suffix -> codec that last produced a validated clip (avoids retrying a
+    # broken encoder for every clip; some OpenCV builds report a writer as
+    # "opened" for avc1 yet produce no file when frames are written).
+    _working_codecs: dict[str, str] = {}
 
     def _write_clip(self, path: Path, frames: list) -> None:
         if not frames:
             return
+        import cv2
+
+        fps = self._estimate_fps(frames)
+        height, width = frames[0][1].shape[:2]
+        size = (int(width), int(height))
+        suffix = path.suffix.lower()
+        codec_order = ["avc1", "H264", "mp4v"] if suffix == ".mp4" else ["VP80", "mp4v"]
+        cached = self._working_codecs.get(suffix)
+        if cached in codec_order:
+            codec_order.remove(cached)
+            codec_order.insert(0, cached)
+        for code in codec_order:
+            try:
+                writer = cv2.VideoWriter(
+                    str(path), cv2.VideoWriter_fourcc(*code), fps, size
+                )
+                if not writer.isOpened():
+                    writer.release()
+                    continue
+                try:
+                    for _ts, frame in frames:
+                        writer.write(frame)
+                finally:
+                    writer.release()
+            except Exception as exc:
+                print(f"[recorder] clip codec {code} failed ({path}): {exc}", file=sys.stderr, flush=True)
+            if self._clip_is_valid(path):
+                self._working_codecs[suffix] = code
+                return
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        print(f"[recorder] could not write clip with any codec: {path}", file=sys.stderr, flush=True)
+
+    @staticmethod
+    def _clip_is_valid(path: Path) -> bool:
+        """A written clip only counts if it exists and its first frame reads back."""
         try:
             import cv2
 
-            fps = self._estimate_fps(frames)
-            height, width = frames[0][1].shape[:2]
-            writer = cv2.VideoWriter(
-                str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (int(width), int(height))
-            )
-            if not writer.isOpened():
-                print(f"[recorder] could not open clip writer: {path}", file=sys.stderr, flush=True)
-                return
+            if not path.is_file() or path.stat().st_size == 0:
+                return False
+            capture = cv2.VideoCapture(str(path))
             try:
-                for _ts, frame in frames:
-                    writer.write(frame)
+                ok, _frame = capture.read()
+                return bool(ok)
             finally:
-                writer.release()
-        except Exception as exc:
-            print(f"[recorder] clip write failed ({path}): {exc}", file=sys.stderr, flush=True)
+                capture.release()
+        except Exception:
+            return False
 
     def _estimate_fps(self, frames: list) -> float:
         timestamps = [float(ts) for ts, _ in frames[1:]]
