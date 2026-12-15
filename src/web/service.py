@@ -184,14 +184,12 @@ class FrameService:
     def submit(
         self,
         frame: np.ndarray,
-        seq: Optional[int] = None,
         now_perf: Optional[float] = None,
     ) -> int:
         """Queue one frame on the pipeline worker; returns its sequence no.
 
-        Sequence numbers are allocated from a process-global counter (the
-        `seq` argument is accepted for symmetry with process() but ignored)
-        so results from a previous session sharing this worker can never be
+        Sequence numbers are allocated from a process-global counter so
+        results from a previous session sharing this worker can never be
         mistaken for this session's.
         """
         frame_time = time.perf_counter() if now_perf is None else float(now_perf)
@@ -371,7 +369,7 @@ class FrameService:
         except Exception:
             pass
         try:
-            self.recorder.stop(timeout=5.0)
+            self.recorder.stop()
         except Exception:
             pass
         if self._storage_queue is not None:

@@ -88,19 +88,18 @@ class TestFrameService(unittest.TestCase):
 
     def test_async_submit_poll_apply_latest_wins(self):
         service = FrameService(FakeAsyncPipeline(), thresholds={}, record_enabled=False)
-        service.submit(self.frame, seq=1, now_perf=100.0)
+        service.submit(self.frame, now_perf=100.0)
         first = service.poll_result(-1)
         self.assertIsNotNone(first)
-        self.assertEqual(first.seq, 1)
 
-        service.submit(self.frame, seq=2, now_perf=100.1)
+        service.submit(self.frame, now_perf=100.1)
         second = service.poll_result(first.seq)
         self.assertIsNotNone(second)
-        self.assertEqual(second.seq, 2)
+        self.assertGreater(second.seq, first.seq)
         self.assertIsNone(service.poll_result(second.seq))
 
         payload = service.apply_result(second)
-        self.assertEqual(payload["seq"], 2)
+        self.assertEqual(payload["seq"], second.seq)
         self.assertEqual(len(payload["people"]), 1)
         self.assertEqual(payload["dropped"], 0)
 

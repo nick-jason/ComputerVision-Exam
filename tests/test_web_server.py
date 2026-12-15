@@ -342,6 +342,39 @@ class TestAnalysisCancel(unittest.TestCase):
             staged = Path(tempfile.gettempdir()) / "lcv-analysis" / f"{job_id}.mp4"
             self.assertFalse(staged.exists())
 
+    def test_analysis_waits_for_live_session(self):
+        with TestClient(self.app) as client:
+            login = client.post(
+                "/api/login", json={"username": "owner", "password": "owner-pass"}
+            )
+            self.assertEqual(login.status_code, 200)
+            lock = self.app.state.lcv.session_lock
+            self.assertTrue(lock.acquire(blocking=False))
+            try:
+                resp = client.post(
+                    "/api/analysis",
+                    files={"file": ("clip.mp4", self._video_bytes(), "video/mp4")},
+                )
+                self.assertEqual(resp.status_code, 202, resp.text)
+                job_id = resp.json()["id"]
+                # While the live slot is taken, the job must not reach the
+                # shared pipeline (same YOLO tracker as the camera stream).
+                self.assertFalse(self.pipeline.entered.wait(timeout=1.0))
+            finally:
+                lock.release()
+            self.assertTrue(self.pipeline.entered.wait(timeout=10.0))
+            self.pipeline.release.set()
+            # Generous: the first annotated encode in a fresh process spends
+            # several seconds probing codecs.
+            deadline = time.time() + 30.0
+            detail = {}
+            while time.time() < deadline:
+                detail = client.get(f"/api/analysis/{job_id}").json()
+                if detail.get("status") in ("done", "failed"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(detail.get("status"), "done")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

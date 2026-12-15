@@ -171,8 +171,11 @@ class Recorder:
             self._pending.append(clip)
         return str(path)
 
-    def stop(self, timeout: float = 10.0) -> bool:
-        """Finalize pending clips and stop the writer. True if fully stopped."""
+    def stop(self, timeout: float | None = None) -> bool:
+        """Finalize pending clips and stop the writer. True if fully stopped.
+
+        By default this waits as long as the queued clips need to encode --
+        a fixed short cap silently abandoned clips at session end."""
         with self._lock:
             pending = list(self._pending)
             self._pending = []

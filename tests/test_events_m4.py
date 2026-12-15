@@ -117,6 +117,27 @@ class TestLogger(unittest.TestCase):
             self.assertEqual(payload["track_id"], 3)
             self.assertEqual(payload["duration_s"], 1.8)
 
+    def test_db_failure_keeps_local_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def failing_writer(_payload):
+                raise RuntimeError("database down")
+
+            logger = EventLogger(output_dir=tmp, db_writer=failing_writer, db_only=True)
+            logger.log(
+                FinishedEvent(
+                    behavior="talking",
+                    track_id=1,
+                    started_wall=BASE_WALL,
+                    ended_wall=wall_at(1),
+                    duration_s=1.0,
+                    confidence=0.5,
+                    bbox=(0, 0, 10, 10),
+                )
+            )
+            lines = (Path(tmp) / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            self.assertEqual(json.loads(lines[0])["behavior"], "talking")
+
 
     def test_simultaneous_events_merged_into_one_row(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,7 +203,7 @@ class TestRecorder(unittest.TestCase):
             for i in range(11, 22):  # t = 1.1 .. 2.1 (past post-roll end 2.0)
                 recorder.add_frame(np.full((64, 64, 3), i * 10, dtype=np.uint8), i * 0.1)
 
-            self.assertTrue(recorder.stop(timeout=5.0))
+            self.assertTrue(recorder.stop())
             self.assertTrue(Path(clip).exists())
             self.assertGreater(Path(clip).stat().st_size, 0)
 
@@ -217,7 +238,7 @@ class TestRecorder(unittest.TestCase):
             clip_other_track = recorder.start_clip("head_motion", 2, 3.5, wall_at(0.5))
             self.assertEqual(clip1, clip2)  # same track, still recording
             self.assertNotEqual(clip1, clip_other_track)
-            self.assertTrue(recorder.stop(timeout=5.0))
+            self.assertTrue(recorder.stop())
 
 
 class TestAlerter(unittest.TestCase):
