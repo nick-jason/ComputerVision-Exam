@@ -827,7 +827,7 @@ def main(argv: list[str] | None = None) -> int:
         if event_logger is not None:
             for finished in finished_on_shutdown:
                 event_logger.log(finished)
-        if not recorder.stop(timeout=10.0):
+        if not recorder.stop():
             print(
                 "[m1] warning: clip writer still running (daemon thread)",
                 file=sys.stderr,

@@ -124,12 +124,13 @@ class EventLogger:
             try:
                 self._db_writer(payload)
                 # False only means duplicate/conflict: already in DB.
+                if self._db_only:
+                    # Database-primary mode: the row is safely stored.
+                    return
             except Exception as exc:
-                print(f"[logger] db writer failed: {exc}", file=sys.stderr, flush=True)
-            if self._db_only:
-                # Database-primary mode: never store the row locally, even
-                # when the insert fails (the failure is logged above).
-                return
+                # A failed insert must not drop the event: fall through and
+                # keep the local CSV/JSONL row as the fallback.
+                print(f"[logger] db writer failed, keeping local row: {exc}", file=sys.stderr, flush=True)
         with self._lock:
             self.output_dir.mkdir(parents=True, exist_ok=True)
             if not self.csv_path.exists():

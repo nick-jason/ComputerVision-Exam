@@ -67,6 +67,26 @@ def _event_row_id(row: dict) -> str:
     canonical = json.dumps(row, sort_keys=True, default=str)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
 
+
+def _collect_local_target(raw_path, owner_dir: Path, local_targets: list[Path]) -> None:
+    """Map one logged snapshot/clip path to its local file under owner_dir."""
+    if not raw_path:
+        return
+    parts = Path(str(raw_path)).parts
+    target = None
+    for marker in ("snapshots", "clips"):
+        if marker in parts:
+            idx = parts.index(marker)
+            if idx + 1 < len(parts):
+                target = owner_dir / marker / parts[idx + 1]
+            break
+    if target is None:
+        try:
+            target = owner_dir / Path(str(raw_path)).relative_to(owner_dir)
+        except ValueError:
+            target = owner_dir / Path(str(raw_path)).name
+    local_targets.append(target)
+
 _FFMPEG_ENCODER: Optional[str] = None
 _FFMPEG_ENCODER_CHECKED = False
 
@@ -138,10 +158,6 @@ class AppState:
     analysis_max_duration_s: float = 600.0
     analysis_target_fps: float = 10.0
     analysis_max_queued: int = 10
-
-    @property
-    def web_cfg(self) -> dict:
-        return self.config.get("web", {}) or {}
 
     @property
     def owner_output_dir(self) -> Path:
@@ -386,9 +402,17 @@ def _run_analysis_job(state: AppState, job: dict) -> None:
     )
     output_storage_path = ""
     uploader = None
+    lock_held = False
     try:
         if job.get("_cancel_requested"):
             raise AnalysisCancelled("cancelled by user")
+        # One GPU pipeline: a live session and a video analysis never run at
+        # the same time, so the shared YOLO tracker cannot mix track IDs
+        # between the camera stream and the uploaded video.
+        while not state.session_lock.acquire(timeout=0.5):
+            if job.get("_cancel_requested"):
+                raise AnalysisCancelled("cancelled by user")
+        lock_held = True
         pipeline = state.analysis_pipeline or get_pipeline(state)
         inference_cfg = state.config.get("inference", {}) or {}
         thresholds = state.config.get("thresholds", {}) or {}
@@ -406,6 +430,9 @@ def _run_analysis_job(state: AppState, job: dict) -> None:
             should_cancel=lambda: bool(job.get("_cancel_requested")),
             output_path=output_path,
         )
+        # Inference is done; the upload below does not need the GPU.
+        state.session_lock.release()
+        lock_held = False
         if job.get("_cancel_requested"):
             raise AnalysisCancelled("cancelled by user")
         # Retain only the annotated output video (like live clips), uploaded
@@ -449,6 +476,8 @@ def _run_analysis_job(state: AppState, job: dict) -> None:
         traceback.print_exc()
         update(status="failed", error=str(exc), finished_at=_now_iso())
     finally:
+        if lock_held:
+            state.session_lock.release()
         for staged in (temp_path, output_path):
             if staged:
                 try:
@@ -728,22 +757,7 @@ def create_app(
         local_targets: list[Path] = []
 
         def collect_local(raw_path) -> None:
-            if not raw_path:
-                return
-            parts = Path(str(raw_path)).parts
-            target = None
-            for marker in ("snapshots", "clips"):
-                if marker in parts:
-                    idx = parts.index(marker)
-                    if idx + 1 < len(parts):
-                        target = owner_dir / marker / parts[idx + 1]
-                    break
-            if target is None:
-                try:
-                    target = owner_dir / Path(str(raw_path)).relative_to(state.owner_output_dir)
-                except ValueError:
-                    target = owner_dir / Path(str(raw_path)).name
-            local_targets.append(target)
+            _collect_local_target(raw_path, owner_dir, local_targets)
 
         # Local log rows (covers pre-database history too) reference files.
         jsonl_path = owner_dir / "events.jsonl"
@@ -831,22 +845,7 @@ def create_app(
         local_targets: list[Path] = []
 
         def collect_local(raw_path) -> None:
-            if not raw_path:
-                return
-            parts = Path(str(raw_path)).parts
-            target = None
-            for marker in ("snapshots", "clips"):
-                if marker in parts:
-                    idx = parts.index(marker)
-                    if idx + 1 < len(parts):
-                        target = owner_dir / marker / parts[idx + 1]
-                    break
-            if target is None:
-                try:
-                    target = owner_dir / Path(str(raw_path)).relative_to(state.owner_output_dir)
-                except ValueError:
-                    target = owner_dir / Path(str(raw_path)).name
-            local_targets.append(target)
+            _collect_local_target(raw_path, owner_dir, local_targets)
 
         def remove_local_entries(snap_path: str, clip_path: str, track_id, behavior: str) -> None:
             jsonl_path = owner_dir / "events.jsonl"
@@ -1292,7 +1291,6 @@ def create_app(
 
             async def receive_loop() -> None:
                 nonlocal expired
-                seq = 0
                 while True:
                     message = await websocket.receive()
                     if message.get("type") == "websocket.disconnect":
@@ -1310,8 +1308,7 @@ def create_app(
                     frame = await asyncio.to_thread(decode_jpeg, data)
                     if frame is None:
                         continue
-                    seq += 1
-                    service.submit(frame, seq)
+                    service.submit(frame)
 
             receiver = asyncio.create_task(receive_loop())
             last_seq = -1

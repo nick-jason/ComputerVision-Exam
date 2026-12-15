@@ -94,6 +94,16 @@ class TestLoginLimiter(unittest.TestCase):
         limiter.record_failure("k", now=now)
         self.assertTrue(limiter.allowed("k", now=now))
 
+    def test_expired_entries_are_pruned(self):
+        limiter = LoginLimiter(max_attempts=2, window_s=10.0, lockout_s=5.0)
+        now = time.monotonic()
+        limiter.record_failure("old", now=now)
+        limiter.record_failure("old", now=now)
+        self.assertEqual(len(limiter._failures), 1)
+        limiter.allowed("new", now=now + 60)
+        self.assertEqual(limiter._failures, {})
+        self.assertEqual(limiter._locked_until, {})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

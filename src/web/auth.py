@@ -423,9 +423,18 @@ class LoginLimiter:
         self._locked_until: dict[str, float] = {}
         self._lock = threading.Lock()
 
+    def _prune(self, now: float) -> None:
+        """Drop expired entries so the table cannot grow forever."""
+        cutoff = now - self.window_s
+        for key in [k for k, stamps in self._failures.items() if not stamps or stamps[-1] < cutoff]:
+            del self._failures[key]
+        for key in [k for k, until in self._locked_until.items() if until < now]:
+            del self._locked_until[key]
+
     def allowed(self, key: str, now: Optional[float] = None) -> bool:
         ts = time.monotonic() if now is None else float(now)
         with self._lock:
+            self._prune(ts)
             return ts >= self._locked_until.get(key, float("-inf"))
 
     def record_failure(self, key: str, now: Optional[float] = None) -> None:
