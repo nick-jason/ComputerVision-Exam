@@ -174,6 +174,7 @@ buttons. Turn it off before exposing the server to the internet.
 | Live analysis | Yes | Yes, up to 5 minutes per session (`web.showcase_session_max_s`) |
 | Events saved | Yes, in `events/owner/` (or Supabase) | Never; only a log in the browser |
 | Event log page | Yes | No |
+| Video analysis uploads | Yes | Yes (annotated output kept in Storage; original discarded) |
 
 There are exactly these two accounts, with no sign-up. Only one live
 session can run at a time, because both share one GPU pipeline.
@@ -181,7 +182,8 @@ session can run at a time, because both share one GPU pipeline.
 ### Using the page
 
 - **Header:** the page tabs and **Log out**. The tabs are URLs (`#/live`,
-  `#/logs`), so the back button, refresh and bookmarks work.
+  `#/analysis`, `#/results`, `#/logs`), so the back button, refresh and
+  bookmarks work.
 - **Live:** the camera with the skeleton overlay. The pill at the top-left
   shows **Idle**, **Connecting…** or **Live**; `REC` and `ALERT` badges
   appear at the top-right.
@@ -200,8 +202,19 @@ session can run at a time, because both share one GPU pipeline.
     you type `DELETE` to confirm.
   - Both remove the database rows, the cloud copies and the local
     snapshot and clip files, and **cannot be undone**.
+- **Analysis / Results** (both accounts): upload a recording (MP4/WebM/MOV;
+  limits under `web:` in `config.yaml`). It is processed by the same pipeline
+  in a background job; the temporary upload is deleted after processing.
+  When Supabase Storage is configured, an **annotated output video**
+  (skeleton/tags drawn like live clips) is uploaded to
+  `<user>/outputs/<job-id>/…` on completion and replayable from the job
+  detail once the job is `done` — the raw original is never retained.
+  Otherwise jobs are results-only. Results are a summary by behavior plus
+  detected events (owner jobs also appear in the Event log). **Cancel**
+  stops a queued/processing job and discards its partial results. Each user
+  only sees their own jobs.
 
-Analysis keeps running while you look at the Event log page.
+Analysis keeps running while you look at other pages.
 
 ### Put it online (free, from your own PC)
 
@@ -230,6 +243,10 @@ And set these on the backend:
 Without Supabase, the web app keeps accounts in `data/auth.db` (SQLite) and
 events in local files. With it:
 - Accounts, sessions and the event log are stored in Supabase Postgres.
+- Offline analysis jobs live in `analysis_jobs` (auto-created on first use;
+  re-running `supabase/schema.sql` also works): their events link via
+  `events.job_id` with `source='upload'`, and annotated output videos are
+  kept under `<username>/outputs/<job-id>/…` in the bucket.
 - Snapshots and clips are uploaded to a private Storage bucket and played
   back from there.
 - Local media files are only temporary: each is deleted once its upload

@@ -18,6 +18,7 @@ class BehaviorResult:
 from .hand_to_body import hand_to_body  # noqa: E402
 from .interaction import InteractionResult, interaction_pairs  # noqa: E402
 from .motion import body_motion, head_motion  # noqa: E402
+from .movement import hand_raise, hands_hidden, head_turn, lean, stand_up  # noqa: E402
 from .phone_use import phone_near_person, phone_use  # noqa: E402
 from .posture import sleeping, walking  # noqa: E402
 from .talking import talking  # noqa: E402
@@ -26,12 +27,17 @@ __all__ = [
     "BehaviorResult",
     "InteractionResult",
     "body_motion",
+    "hand_raise",
     "hand_to_body",
+    "hands_hidden",
     "head_motion",
+    "head_turn",
+    "lean",
     "interaction_pairs",
     "phone_near_person",
     "phone_use",
     "sleeping",
+    "stand_up",
     "talking",
     "walking",
 ]

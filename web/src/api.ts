@@ -1,4 +1,4 @@
-import type { EventRow, User } from "./types";
+import type { AnalysisJob, EventRow, User } from "./types";
 
 // Same-origin by default (Vite proxy in dev, FastAPI static serving in prod).
 // Set VITE_API_BASE_URL / VITE_WS_URL when hosting the frontend separately
@@ -95,6 +95,82 @@ export async function deleteEvent(id: string): Promise<void> {
   if (!response.ok) {
     throw new Error(await errorDetail(response, `Could not delete event (${response.status})`));
   }
+}
+
+export function uploadAnalysis(
+  file: File,
+  onProgress?: (percent: number) => void,
+): Promise<AnalysisJob> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE}/api/analysis`);
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        onProgress?.(Math.round((100 * event.loaded) / event.total));
+      }
+    };
+    xhr.onload = () => {
+      try {
+        const body = JSON.parse(xhr.responseText) as AnalysisJob & { detail?: string };
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(body as AnalysisJob);
+        } else {
+          reject(new Error(body.detail ?? `Upload failed (${xhr.status})`));
+        }
+      } catch {
+        reject(new Error(`Upload failed (${xhr.status})`));
+      }
+    };
+    xhr.onerror = () => reject(new Error("Upload failed — connection error"));
+    const form = new FormData();
+    form.append("file", file);
+    xhr.send(form);
+  });
+}
+
+export async function fetchAnalysisJobs(): Promise<AnalysisJob[]> {
+  const response = await fetch(`${API_BASE}/api/analysis`, { credentials: "include" });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Could not load jobs (${response.status})`));
+  }
+  const body = (await response.json()) as { jobs: AnalysisJob[] };
+  return body.jobs;
+}
+
+export async function fetchAnalysisJob(id: string): Promise<AnalysisJob> {
+  const response = await fetch(`${API_BASE}/api/analysis/${encodeURIComponent(id)}`, {
+    credentials: "include",
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Could not load job (${response.status})`));
+  }
+  return (await response.json()) as AnalysisJob;
+}
+
+export async function cancelAnalysis(id: string): Promise<AnalysisJob> {
+  const response = await fetch(`${API_BASE}/api/analysis/${encodeURIComponent(id)}/cancel`, {
+    method: "POST",
+    credentials: "include",
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Could not cancel job (${response.status})`));
+  }
+  return (await response.json()) as AnalysisJob;
+}
+
+export async function deleteAnalysis(id: string): Promise<void> {
+  const response = await fetch(`${API_BASE}/api/analysis/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Could not delete analysis (${response.status})`));
+  }
+}
+
+export function analysisVideoUrl(id: string): string {
+  return `${API_BASE}/api/analysis/${encodeURIComponent(id)}/video?stream=1`;
 }
 
 export function fileUrl(path: string | null | undefined): string | undefined {

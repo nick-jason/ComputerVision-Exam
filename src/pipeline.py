@@ -5,7 +5,7 @@ single thread instead of competing between the display thread and the pose
 worker. Per processed frame it runs pose tracking, then (cadenced) phone
 detection and face landmarks on that same frame — so all associations use
 one consistent timestamp. The display loop only reads the latest completed
-result (latest-wins queue, same policy as the old AsyncPoseEngine).
+result (latest-wins queue).
 
 ``process_frame`` is also the synchronous path used when async is disabled.
 """
@@ -61,6 +61,10 @@ class PipelineEngine:
 
         self._queue: "queue.Queue[object]" = queue.Queue(maxsize=max(1, int(queue_size)))
         self._lock = threading.Lock()
+        # Serializes process_frame across the async worker and direct
+        # callers (offline video analysis) so models/cadence state are
+        # never exercised concurrently.
+        self._process_lock = threading.Lock()
         self._latest: Optional[PipelineResult] = None
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -73,6 +77,12 @@ class PipelineEngine:
     # ------------------------------------------------------------- synchronous
 
     def process_frame(
+        self, seq: int, frame: np.ndarray, submitted_at: Optional[float] = None
+    ) -> PipelineResult:
+        with self._process_lock:
+            return self._process_frame_impl(seq, frame, submitted_at=submitted_at)
+
+    def _process_frame_impl(
         self, seq: int, frame: np.ndarray, submitted_at: Optional[float] = None
     ) -> PipelineResult:
         started = time.perf_counter()

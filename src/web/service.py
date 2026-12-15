@@ -81,8 +81,12 @@ class FrameService:
         save_clips: bool = True,
         event_db_writer=None,
         storage_queue: Optional[StorageUploadQueue] = None,
+        on_finished_event=None,
     ) -> None:
         self.pipeline = pipeline
+        # Optional callable(FinishedEvent) for every finished event, even in
+        # live-only mode (used by offline video analysis to record results).
+        self._on_finished_event = on_finished_event
         self.thresholds = dict(thresholds or {})
         self.kpt_conf = float(kpt_conf)
         self.beh_kpt_conf = float(
@@ -96,7 +100,7 @@ class FrameService:
 
         track_cfg = track_cfg or {}
         self.tracks = TrackManager(
-            window_s=float(track_cfg.get("window_s", 3.0)),
+            window_s=float(track_cfg.get("window_s", 10.0)),
             stale_s=float(track_cfg.get("stale_s", 2.0)),
         )
 
@@ -249,6 +253,12 @@ class FrameService:
             wall_now=wall,
             bbox_by_track=bbox_by_track,
         )
+        if self._on_finished_event is not None:
+            for record in finished:
+                try:
+                    self._on_finished_event(record)
+                except Exception as exc:
+                    print(f"[web] finished-event callback failed: {exc}", file=sys.stderr, flush=True)
 
         if self.record_enabled and frame is not None:
             self._record(
@@ -349,6 +359,12 @@ class FrameService:
         self._closed = True
         try:
             flushed = self.event_manager.flush_all(time.perf_counter(), datetime.now())
+            if self._on_finished_event is not None:
+                for record in flushed:
+                    try:
+                        self._on_finished_event(record)
+                    except Exception as exc:
+                        print(f"[web] finished-event callback failed: {exc}", file=sys.stderr, flush=True)
             if self.record_enabled:
                 for record in flushed:
                     self.event_logger.log(record)

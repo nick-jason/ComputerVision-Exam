@@ -65,9 +65,19 @@ thresholds:                    # (M2 motion/hand rules, M3 phone/talking/interac
   walking_min_duration_s: 1.2 # gait/translation must also hold in anchor window ending this long ago
   walking_speed: 0.12         # bbox-center speed x bbox heights/s
   walking_gait: 0.6           # ankle-separation range x shoulder width
+  head_turn: 0.35             # |head yaw proxy| held turned (looking at a neighbour)
+  head_turn_hold_s: 1.0
+  lean: 0.35                  # sideways lean x shoulder width
+  lean_hold_s: 1.5
+  hands_hidden_hold_s: 3.0    # both wrists out of sight (under the desk)
+  stand_rise: 0.6             # shoulders this many shoulder widths above seated level
+  hand_raise_hold_s: 1.0
+  # Rules that run. head_turn / lean / hands_hidden are too common in a normal
+  # session, so they stay off until enabled here.
+  rules: [head_motion, body_motion, hand_to_body, phone_use, talking, interaction, sleeping, walking, stand_up, hand_raise]
 
 events:                        # (M4 active)
-  onset_s: { head_motion: 0.5, body_motion: 0.5, hand_to_body: 1.0, phone_use: 1.5, talking: 1.0, interaction: 1.0, sleeping: 0.5, walking: 0.5 }
+  onset_s: { head_motion: 0.5, body_motion: 0.5, hand_to_body: 1.0, phone_use: 1.5, talking: 1.0, interaction: 1.0, sleeping: 0.5, walking: 0.5, stand_up: 0.3, hand_raise: 0.5, head_turn: 0.5, lean: 0.5, hands_hidden: 0.5 }
   release_s: 0.5
   cooldown_s: 4.0
 
@@ -93,3 +103,7 @@ web:                           # hosted version (server.py); desktop app ignores
   showcase_session_max_s: 300  # showcase account live-session cap (0 = unlimited)
   session_days: 7              # login session lifetime
   cors_origins: []             # extra allowed origins when frontend is hosted separately; or env LCV_CORS_ORIGINS
+  analysis_max_mb: 500         # uploaded-video size limit for offline analysis
+  analysis_max_duration_s: 600 # uploaded-video duration limit (10 min)
+  analysis_target_fps: 10      # frames sampled per second from uploaded videos
+  analysis_max_queued: 10      # max queued+processing analysis jobs (429 beyond this; 0 = unlimited)
