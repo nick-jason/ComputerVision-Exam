@@ -10,5 +10,5 @@ runs/
 data/
 web/node_modules/
 web/dist/
-.opencode
-opencod.json
+.opencode/
+opencode.json
