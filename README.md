@@ -49,6 +49,15 @@ long enough. All thresholds are in [`config.yaml`](config.yaml) under `threshold
 | `INTERACT` | `interaction` | Two people close together and facing each other for ≥1 s |
 | `SLEEP` | `sleeping` | Lying down or head down and still for several seconds |
 | `WALK` | `walking` | Moving across the frame with a walking gait |
+| `STAND` | `stand_up` | Standing up from a seated position |
+| `RAISE` | `hand_raise` | A hand held up above head level for ≥1 s |
+| `TURN` | `head_turn` | Head held turned to one side for ≥1 s *(off by default)* |
+| `LEAN` | `lean` | Leaning sideways for ≥1.5 s *(off by default)* |
+| `HIDDEN` | `hands_hidden` | Both hands out of sight for ≥3 s *(off by default)* |
+
+`TURN`, `LEAN` and `HIDDEN` are off by default because they are common in a
+normal session; enable them by adding `head_turn`, `lean` or `hands_hidden`
+to `thresholds.rules` in `config.yaml`.
 
 When several behaviors start together for the same person, they share one
 snapshot and clip and are logged as one row, for example `hand_to_body+phone_use`.
@@ -88,6 +97,7 @@ All models live in `models/`:
 | `yolo26n-pose.pt` | People and skeletons | Downloaded automatically on first run |
 | `yolo26n.pt` | Phone detection | Downloaded automatically on first run |
 | `face_landmarker.task` | Talking (mouth landmarks) | **Download it yourself** (below) |
+| `*-<imgsz>-fp16.onnx`, `*-<imgsz>.engine` | Optional faster inference (same models, exported) | `python tools/export_onnx.py` / `tools/export_engines.py` (see [Speed settings](#speed-settings-inference)) |
 
 ```powershell
 Invoke-WebRequest https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task -OutFile models\face_landmarker.task
@@ -174,6 +184,7 @@ buttons. Turn it off before exposing the server to the internet.
 | Live analysis | Yes | Yes, up to 5 minutes per session (`web.showcase_session_max_s`) |
 | Events saved | Yes, in `events/owner/` (or Supabase) | Never; only a log in the browser |
 | Event log page | Yes | No |
+| Video analysis uploads | Yes | Yes (annotated output kept in Storage; original discarded) |
 
 There are exactly these two accounts, with no sign-up. Only one live
 session can run at a time, because both share one GPU pipeline.
@@ -181,7 +192,8 @@ session can run at a time, because both share one GPU pipeline.
 ### Using the page
 
 - **Header:** the page tabs and **Log out**. The tabs are URLs (`#/live`,
-  `#/logs`), so the back button, refresh and bookmarks work.
+  `#/analysis`, `#/results`, `#/logs`), so the back button, refresh and
+  bookmarks work.
 - **Live:** the camera with the skeleton overlay. The pill at the top-left
   shows **Idle**, **Connecting…** or **Live**; `REC` and `ALERT` badges
   appear at the top-right.
@@ -200,8 +212,19 @@ session can run at a time, because both share one GPU pipeline.
     you type `DELETE` to confirm.
   - Both remove the database rows, the cloud copies and the local
     snapshot and clip files, and **cannot be undone**.
+- **Analysis / Results** (both accounts): upload a recording (MP4/WebM/MOV;
+  limits under `web:` in `config.yaml`). It is processed by the same pipeline
+  in a background job; the temporary upload is deleted after processing.
+  When Supabase Storage is configured, an **annotated output video**
+  (skeleton/tags drawn like live clips) is uploaded to
+  `<user>/outputs/<job-id>/…` on completion and replayable from the job
+  detail once the job is `done` — the raw original is never retained.
+  Otherwise jobs are results-only. Results are a summary by behavior plus
+  detected events (owner jobs also appear in the Event log). **Cancel**
+  stops a queued/processing job and discards its partial results. Each user
+  only sees their own jobs.
 
-Analysis keeps running while you look at the Event log page.
+Analysis keeps running while you look at other pages.
 
 ### Put it online (free, from your own PC)
 
@@ -230,6 +253,10 @@ And set these on the backend:
 Without Supabase, the web app keeps accounts in `data/auth.db` (SQLite) and
 events in local files. With it:
 - Accounts, sessions and the event log are stored in Supabase Postgres.
+- Offline analysis jobs live in `analysis_jobs` (auto-created on first use;
+  re-running `supabase/schema.sql` also works): their events link via
+  `events.job_id` with `source='upload'`, and annotated output videos are
+  kept under `<username>/outputs/<job-id>/…` in the bucket.
 - Snapshots and clips are uploaded to a private Storage bucket and played
   back from there.
 - Local media files are only temporary: each is deleted once its upload
@@ -301,7 +328,7 @@ so restart the app after editing it.
 | `events` | Onset, release and cooldown times per behavior |
 | `recording` | Snapshots, clips, pre/post-roll, output folder |
 | `alerts` | Beep, Telegram, Discord |
-| `web` | Web app only: showcase time limit, login lifetime, data folder, CORS |
+| `web` | Web app only: showcase time limit, login lifetime, data folder, CORS, video-analysis limits |
 
 ### Speed settings (`inference:`)
 
@@ -315,7 +342,26 @@ so restart the app after editing it.
 | `detect_every_n` | `2` | Run the phone detector every N frames. |
 | `face_hz` / `max_face_tracks` | `15` / `2` | How often, and for how many people, the face model runs. |
 
-### Optional: TensorRT engines for faster startup
+### Optional (recommended): ONNX models
+
+Exporting the models to ONNX can speed up inference and is portable (CPU or
+GPU). It is **opt-in**; the `.pt` models stay the default.
+
+```powershell
+python -m pip install onnx "onnxruntime-gpu[cuda]<1.27"   # GPU build matching CUDA 12.x; match your CUDA version (latest needs CUDA 13), or use onnxruntime for CPU-only
+python tools/export_onnx.py                  # one-time, a few minutes per model
+python tools/export_onnx.py --only pose      # or just one model
+python tools/export_onnx.py --fp32           # CPU/compat fallback export
+```
+
+This creates `models/yolo26n-pose-640-fp16.onnx` and
+`models/yolo26n-960-fp16.onnx` (at the configured `imgsz` / `detect_imgsz`).
+Both apps use them automatically when present; if one can't be loaded, the
+`.pt` model is used instead. **To stop using them:** delete the `.onnx` files.
+On the development machine (RTX 3050 Laptop) pose inference measured ~41 ms
+with ONNX FP16 on GPU.
+
+### Optional (advanced): TensorRT engines for faster startup
 
 Prebuilt TensorRT engines skip the slow GPU tuning at startup and speed up
 inference. This is **optional and not set up by default**, because it
@@ -346,8 +392,8 @@ python -m unittest discover -s tests -v
 
 The tests use made-up keypoints and fake models, so they don't need a camera,
 a GPU or model files. They cover geometry, every behavior rule, events,
-logging and recording, the inference pipeline, and the web server, login and
-storage.
+logging and recording, the inference pipeline (including ONNX/TensorRT model
+lookup), offline video analysis, and the web server, login and storage.
 
 ---
 
@@ -375,6 +421,7 @@ storage.
 | Problem | Fix |
 |---|---|
 | A long wait before the first result | The GPU tunes itself on first use. Keep `cudnn_benchmark: false` for a fast start, or build TensorRT engines (see above). |
+| `infer=` stuck at 200–400 ms with ONNX models loaded | ONNX Runtime fell back to CPU (its CUDA version doesn't match yours — the log says `Using CPUExecutionProvider`). Install the matching build (e.g. `pip install "onnxruntime-gpu[cuda]<1.27"` for CUDA 12.x), or delete the `.onnx` files to use the `.pt` models on GPU. |
 | Low FPS or slow on CPU | Try `--imgsz 480`. Close other apps using the GPU. |
 | `CUDA out of memory` | Use `--imgsz 480` or `--device cpu`. |
 
@@ -397,30 +444,32 @@ storage.
 
 ```
 app.py                desktop app: command line, main loop, behaviors → events → recording
-server.py             web backend (FastAPI): login, /ws/stream frames, event log and media
+server.py             web backend (FastAPI): login, /ws/stream frames, event log, video analysis and media
 config.yaml           all settings and thresholds
 
 src/
   capture.py          camera/video reader on its own thread (always the newest frame)
   device.py           GPU/CPU selection
-  models.py           YOLO pose and phone models, MediaPipe face model, TensorRT lookup
+  models.py           YOLO pose and phone models, MediaPipe face model, TensorRT/ONNX lookup
   pipeline.py         one background worker: pose + phone + face per frame
   tracking.py         per-person history of poses, faces and phone sightings
   geometry.py         keypoint maths (distances, head crop, mouth opening)
-  behaviors/          the rules: motion, hand_to_body, phone_use, talking, interaction, posture (sleep/walk)
+  behaviors/          the rules: motion, hand_to_body, phone_use, talking, interaction, posture (sleep/walk), movement (turn/lean/hidden/stand/raise)
   events.py           event start/end/cooldown logic
   logger.py           events.csv / events.jsonl
   recorder.py         snapshots and pre/post-roll clips (background writer)
   alerts.py           beep, Telegram, Discord
   overlay.py          desktop drawing: skeleton, boxes, tags, info panel
-  web/                web backend parts: accounts, frame service, Supabase database and storage
+  web/                web backend parts: accounts, frame service, offline video analysis, Supabase database and storage
 
 web/                  web frontend (React + Vite + TypeScript)
-  src/App.tsx         the pages: login, Live, Event log
+  src/App.tsx         the shell: login, Live and Event log pages
+  src/pages/          Analysis (upload a video) and Results pages
   src/overlay.ts      draws skeletons and tags on the video
   src/api.ts          calls to the backend
 
 tools/
+  export_onnx.py      optional ONNX build (recommended optimization)
   export_engines.py   optional TensorRT build
   benchmark.py        camera, inference and app speed measurements
   backfill_supabase.py  import past owner events into Supabase
@@ -446,4 +495,5 @@ requirements-web.txt  extra packages for the web backend
 | M3 | Phone use, talking, two-person interaction | Done |
 | M4 | Events, CSV/JSONL log, snapshots, clips, alerts | Done |
 | Web | FastAPI + React web app, two accounts, optional Supabase | Done |
-| Speed | See [`OPTIMIZATION_PLAN.md`](OPTIMIZATION_PLAN.md) | Paused; current version kept as is. TensorRT is optional. |
+| Movement + analysis | Head-turn/lean/hidden-hands/stand-up/hand-raise rules; offline video analysis in the web app | Done |
+| Speed | See [`OPTIMIZATION_PLAN.md`](OPTIMIZATION_PLAN.md) | ONNX export/auto-detect implemented (opt-in); TensorRT optional advanced path. |

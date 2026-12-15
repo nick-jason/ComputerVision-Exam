@@ -47,13 +47,35 @@ create unique index if not exists events_user_started_track_behavior_idx
 create index if not exists events_user_started_idx
     on public.events (user_id, started_at desc);
 
+-- ------------------------------------------------------- offline video analysis
+create table if not exists public.analysis_jobs (
+    id uuid primary key,
+    user_id uuid not null references public.users(id) on delete cascade,
+    filename text not null default '',
+    status text not null default 'queued',
+    progress integer not null default 0,
+    error text not null default '',
+    summary jsonb,
+    storage_path text not null default '',
+    output_storage_path text not null default '',
+    created_at timestamptz not null default now(),
+    started_at timestamptz,
+    finished_at timestamptz
+);
+
+alter table public.analysis_jobs add column if not exists storage_path text not null default '';
+alter table public.analysis_jobs add column if not exists output_storage_path text not null default '';
+alter table public.events add column if not exists job_id uuid references public.analysis_jobs(id) on delete set null;
+alter table public.events add column if not exists source text not null default 'live';
+
 -- ---------------------------------------------------------------- lock everything down
 -- RLS on, no public policies: only the service role (your backend) can access.
 alter table public.users enable row level security;
 alter table public.sessions enable row level security;
 alter table public.events enable row level security;
+alter table public.analysis_jobs enable row level security;
 
-revoke all on public.users, public.sessions, public.events from anon, authenticated;
+revoke all on public.users, public.sessions, public.events, public.analysis_jobs from anon, authenticated;
 
 -- ---------------------------------------------------------------- storage bucket (Stage 3)
 insert into storage.buckets (id, name, public)

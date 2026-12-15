@@ -45,6 +45,39 @@ CREATE INDEX IF NOT EXISTS events_user_started_idx
 ON events (user_id, started_at DESC)
 """
 
+_CREATE_ANALYSIS_JOBS = """
+CREATE TABLE IF NOT EXISTS analysis_jobs (
+    id uuid PRIMARY KEY,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    filename text NOT NULL DEFAULT '',
+    status text NOT NULL DEFAULT 'queued',
+    progress integer NOT NULL DEFAULT 0,
+    error text NOT NULL DEFAULT '',
+    summary jsonb,
+    storage_path text NOT NULL DEFAULT '',
+    output_storage_path text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    started_at timestamptz,
+    finished_at timestamptz
+)
+"""
+
+_ALTER_EVENTS_JOB = """
+ALTER TABLE events ADD COLUMN IF NOT EXISTS job_id uuid REFERENCES analysis_jobs(id) ON DELETE SET NULL
+"""
+
+_ALTER_EVENTS_SOURCE = """
+ALTER TABLE events ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'live'
+"""
+
+_ALTER_JOBS_STORAGE = """
+ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS storage_path text NOT NULL DEFAULT ''
+"""
+
+_ALTER_JOBS_OUTPUT = """
+ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS output_storage_path text NOT NULL DEFAULT ''
+"""
+
 
 def _parse_ts(value, fallback: datetime) -> datetime:
     if isinstance(value, datetime):
@@ -71,11 +104,15 @@ class PostgresEventWriter:
         username: str = "owner",
         *,
         connect_factory: Optional[Callable] = None,
+        job_id: Optional[str] = None,
+        source: str = "live",
     ) -> None:
         if not database_url:
             raise ValueError("database_url is required for PostgresEventWriter")
         self._dsn = database_url
         self.username = username
+        self.job_id = job_id
+        self.source = source
         self._connect_factory = connect_factory
         self._lock = threading.Lock()
         self._user_id = None
@@ -106,7 +143,12 @@ class PostgresEventWriter:
                     with conn:
                         with conn.cursor() as cur:
                             if not self._schema_ready:
+                                cur.execute(_CREATE_ANALYSIS_JOBS)
+                                cur.execute(_ALTER_JOBS_STORAGE)
+                                cur.execute(_ALTER_JOBS_OUTPUT)
                                 cur.execute(_CREATE_EVENTS)
+                                cur.execute(_ALTER_EVENTS_JOB)
+                                cur.execute(_ALTER_EVENTS_SOURCE)
                                 cur.execute(_CREATE_INDEX)
                                 cur.execute(_CREATE_USER_INDEX)
                                 self._schema_ready = True
@@ -131,8 +173,8 @@ class PostgresEventWriter:
                                 INSERT INTO events (
                                     user_id, track_id, behavior, confidence, duration_s,
                                     bbox, started_at, ended_at, snapshot_path, clip_path,
-                                    snapshot_storage_path, clip_storage_path
-                                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                    snapshot_storage_path, clip_storage_path, job_id, source
+                                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                                 ON CONFLICT (user_id, started_at, track_id, behavior) DO NOTHING
                                 RETURNING id
                                 """,
@@ -153,6 +195,8 @@ class PostgresEventWriter:
                                     storage_key_for_local_path(clip_path, self.username)
                                     if clip_path
                                     else "",
+                                    self.job_id,
+                                    self.source,
                                 ),
                             )
                             return cur.fetchone() is not None

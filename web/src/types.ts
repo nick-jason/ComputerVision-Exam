@@ -35,6 +35,38 @@ export interface FrameResult {
   error?: string;
 }
 
+export interface AnalysisEvent {
+  timestamp: string;
+  ended_at?: string;
+  track_id: number;
+  behavior: string;
+  confidence: number;
+  duration_s: number;
+  bbox: number[];
+}
+
+export interface AnalysisSummary {
+  frames_processed: number;
+  duration_s: number;
+  by_behavior: Record<string, { count: number; duration_s: number }>;
+}
+
+export interface AnalysisJob {
+  id: string;
+  username?: string;
+  filename: string;
+  status: string; // queued | processing | done | failed | cancelled
+  progress: number;
+  error?: string;
+  summary?: AnalysisSummary | null;
+  storage_path?: string;
+  output_storage_path?: string;
+  events?: AnalysisEvent[];
+  created_at?: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
 export interface EventRow {
   id?: string;
   timestamp: string;

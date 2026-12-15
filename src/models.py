@@ -6,11 +6,8 @@ detection, M3) and FaceEngine (MediaPipe landmarks, M3) to this module.
 
 from __future__ import annotations
 
-import queue
 import shutil
 import sys
-import threading
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional
@@ -59,17 +56,6 @@ class PoseDetection:
     bbox: np.ndarray
     conf: float
     keypoints: np.ndarray
-
-
-@dataclass(slots=True)
-class LatestPoseResult:
-    """Most recently completed async pose inference."""
-
-    seq: int
-    detections: List[PoseDetection]
-    infer_ms: float
-    submitted_at: float
-    finished_at: float
 
 
 @dataclass(slots=True)
@@ -138,6 +124,31 @@ def engine_path(weights: str, imgsz: int, device: str) -> Optional[str]:
         return None
     engine = path.with_name(f"{path.stem}-{int(imgsz)}.engine")
     return str(engine) if engine.exists() else None
+
+
+def onnx_target(weights: str, imgsz: int, half: bool = True) -> Path:
+    """Canonical ONNX export path for these .pt weights at this imgsz.
+
+    tools/export_onnx.py writes here; onnx_path() looks here. FP16 (GPU)
+    is preferred, FP32 is the CPU/compat fallback."""
+    path = Path(weights)
+    precision = "fp16" if half else "fp32"
+    return path.with_name(f"{path.stem}-{int(imgsz)}-{precision}.onnx")
+
+
+def onnx_path(weights: str, imgsz: int) -> Optional[str]:
+    """Prebuilt ONNX model for these .pt weights at this imgsz, if present.
+
+    Unlike TensorRT engines, ONNX is portable (CPU or GPU runtime), so
+    there is no device gate; a different --imgsz falls back to .pt."""
+    path = Path(weights)
+    if path.suffix.lower() != ".pt":
+        return None
+    for half in (True, False):  # FP16 first, then FP32
+        candidate = onnx_target(weights, imgsz, half=half)
+        if candidate.exists():
+            return str(candidate)
+    return None
 
 
 class PoseEngine:
@@ -211,117 +222,6 @@ class PoseEngine:
             verbose=self.verbose,
         )
         return _parse_pose(results)
-
-
-class AsyncPoseEngine:
-    """Run a PoseEngine on a worker thread; the caller never blocks on inference.
-
-    Latest-wins policy: at most ``queue_size`` frames wait pending, and a new
-    submission drops the oldest pending frame instead of queueing stale work.
-    The caller owns each submitted frame array — pass a copy if the original
-    will be drawn on or reused. Detections are returned in the pixel
-    coordinates of the frame they were inferred from (same capture resolution
-    in this app, so they can be drawn directly on newer frames).
-    """
-
-    def __init__(self, engine: PoseEngine, queue_size: int = 1) -> None:
-        self.engine = engine
-        self._queue: "queue.Queue[object]" = queue.Queue(maxsize=max(1, int(queue_size)))
-        self._lock = threading.Lock()
-        self._latest: Optional[LatestPoseResult] = None
-        self._stop = threading.Event()
-        self._thread: Optional[threading.Thread] = None
-        self._dropped = 0
-        self.error: Optional[BaseException] = None
-
-    @property
-    def dropped(self) -> int:
-        """Frames discarded because a newer frame replaced them while busy."""
-        return self._dropped
-
-    @property
-    def is_alive(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
-
-    def start(self) -> "AsyncPoseEngine":
-        if self._thread is None or not self._thread.is_alive():
-            self._stop.clear()
-            self._thread = threading.Thread(
-                target=self._run, name="pose-inference", daemon=True
-            )
-            self._thread.start()
-        return self
-
-    def submit(
-        self, seq: int, frame: np.ndarray, submitted_at: Optional[float] = None
-    ) -> None:
-        item = (int(seq), frame, time.perf_counter() if submitted_at is None else submitted_at)
-        try:
-            self._queue.put_nowait(item)
-        except queue.Full:
-            try:
-                self._queue.get_nowait()
-                self._dropped += 1
-            except queue.Empty:
-                pass
-            try:
-                self._queue.put_nowait(item)
-            except queue.Full:
-                self._dropped += 1
-
-    def latest(self) -> Optional[LatestPoseResult]:
-        with self._lock:
-            return self._latest
-
-    def stop(self, timeout: float = 5.0) -> bool:
-        """Signal the worker to exit. Returns True if it stopped in time."""
-        self._stop.set()
-        self._wake()
-        if self._thread is not None:
-            self._thread.join(timeout=timeout)
-        return not self.is_alive
-
-    def _wake(self) -> None:
-        try:
-            self._queue.put_nowait(None)
-        except queue.Full:
-            try:
-                self._queue.get_nowait()
-            except queue.Empty:
-                pass
-            try:
-                self._queue.put_nowait(None)
-            except queue.Full:
-                pass
-
-    def _run(self) -> None:
-        while not self._stop.is_set():
-            try:
-                item = self._queue.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            if item is None:
-                break
-
-            seq, frame, submitted_at = item  # type: ignore[misc]
-            started = time.perf_counter()
-            try:
-                detections = self.engine.infer(frame)
-            except BaseException as exc:  # keep the worker from dying silently
-                with self._lock:
-                    self.error = exc
-                print(f"[async-pose] inference failed: {exc}", file=sys.stderr, flush=True)
-                break
-
-            finished = time.perf_counter()
-            with self._lock:
-                self._latest = LatestPoseResult(
-                    seq=int(seq),
-                    detections=detections,
-                    infer_ms=1000.0 * (finished - started),
-                    submitted_at=float(submitted_at),
-                    finished_at=finished,
-                )
 
 
 class ObjectEngine:

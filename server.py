@@ -24,9 +24,11 @@ import csv
 import hashlib
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -35,7 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -47,7 +49,8 @@ from src.logger import CSV_FIELDS
 from src.models import FaceEngine, ObjectEngine, PoseEngine
 from src.pipeline import PipelineEngine
 from src.web.auth import LoginLimiter, User, UserStore, make_user_store
-from src.web.events_db import PostgresEventWriter
+from src.web.analysis import AnalysisCancelled, analyze_video_file
+from src.web.events_db import _CREATE_ANALYSIS_JOBS, PostgresEventWriter
 from src.web.service import FrameService, decode_jpeg
 from src.web.storage import (
     StorageUploadQueue,
@@ -124,6 +127,17 @@ class AppState:
     supabase_url: str = ""
     service_role_key: str = ""
     storage_bucket: str = "event-media"
+    # Offline video analysis jobs (in-memory runtime state, mirrored to
+    # Postgres analysis_jobs when a database URL is configured).
+    analysis_pipeline: Any = None
+    jobs: dict = field(default_factory=dict)
+    jobs_lock: threading.Lock = field(default_factory=threading.Lock)
+    job_queue: queue.Queue = field(default_factory=queue.Queue)
+    _analysis_thread: Any = None
+    analysis_max_bytes: int = 500_000_000
+    analysis_max_duration_s: float = 600.0
+    analysis_target_fps: float = 10.0
+    analysis_max_queued: int = 10
 
     @property
     def web_cfg(self) -> dict:
@@ -245,6 +259,226 @@ def make_frame_service(state: AppState, user: User, pipeline: Any) -> FrameServi
     )
 
 
+def _now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _public_job(job: dict, include_events: bool = True) -> dict:
+    out = {k: v for k, v in job.items() if not str(k).startswith("_")}
+    if not include_events:
+        out.pop("events", None)
+    return out
+
+
+def _db_create_job(state: AppState, job: dict) -> None:
+    if not state.database_url:
+        return
+    import psycopg
+
+    with closing(psycopg.connect(state.database_url)) as conn:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(_CREATE_ANALYSIS_JOBS)
+                cur.execute(
+                    "INSERT INTO analysis_jobs (id, user_id, filename, status) "
+                    "SELECT %s, id, %s, %s FROM users WHERE username = %s "
+                    "ON CONFLICT (id) DO NOTHING",
+                    (job["id"], job["filename"], job["status"], job["username"]),
+                )
+
+
+def _db_update_job(state: AppState, job_id: str, **fields) -> None:
+    if not state.database_url or not fields:
+        return
+    allowed = {"status", "progress", "error", "summary", "started_at", "finished_at", "storage_path", "output_storage_path"}
+    items = [(k, v) for k, v in fields.items() if k in allowed]
+    if not items:
+        return
+    import psycopg
+    from psycopg.types.json import Jsonb
+
+    assignments = ", ".join(f"{key} = %s" for key, _ in items)
+    params = [Jsonb(v) if key == "summary" else v for key, v in items]
+    params.append(job_id)
+    with closing(psycopg.connect(state.database_url)) as conn:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"UPDATE analysis_jobs SET {assignments} WHERE id = %s", params
+                )
+
+
+def _db_delete_job_events(state: AppState, job_id: str, username: str) -> None:
+    if not state.database_url:
+        return
+    import psycopg
+
+    with closing(psycopg.connect(state.database_url)) as conn:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM events WHERE job_id = %s AND user_id = "
+                    "(SELECT id FROM users WHERE username = %s)",
+                    (job_id, username),
+                )
+
+
+def _db_delete_job(state: AppState, job_id: str, username: str) -> None:
+    if not state.database_url:
+        return
+    import psycopg
+
+    with closing(psycopg.connect(state.database_url)) as conn:
+        with conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM analysis_jobs WHERE id = %s AND user_id = "
+                    "(SELECT id FROM users WHERE username = %s)",
+                    (job_id, username),
+                )
+
+
+def _run_analysis_job(state: AppState, job: dict) -> None:
+    def update(**fields) -> None:
+        with state.jobs_lock:
+            job.update(fields)
+        try:
+            _db_update_job(state, job["id"], **fields)
+        except Exception as exc:
+            print(f"[analysis] job DB update failed: {exc}", file=sys.stderr, flush=True)
+
+    update(status="processing", started_at=_now_iso(), progress=0, error="")
+
+    writer = None
+    if state.database_url:
+        try:
+            writer = PostgresEventWriter(
+                state.database_url,
+                username=job["username"],
+                job_id=job["id"],
+                source="upload",
+            )
+        except Exception as exc:
+            print(f"[analysis] event writer unavailable: {exc}", file=sys.stderr, flush=True)
+
+    def on_event(payload: dict) -> None:
+        with state.jobs_lock:
+            job.setdefault("events", []).append(payload)
+        if writer is not None:
+            try:
+                writer(payload)
+            except Exception as exc:
+                print(f"[analysis] event DB insert failed: {exc}", file=sys.stderr, flush=True)
+
+    last_progress = -1
+
+    def on_progress(percent: int) -> None:
+        nonlocal last_progress
+        if percent != last_progress:
+            last_progress = percent
+            update(progress=int(percent))
+
+    temp_path = job.get("_temp_path")
+    output_path = (
+        Path(temp_path).with_name(f"{job['id']}-out.mp4") if temp_path else None
+    )
+    output_storage_path = ""
+    uploader = None
+    try:
+        if job.get("_cancel_requested"):
+            raise AnalysisCancelled("cancelled by user")
+        pipeline = state.analysis_pipeline or get_pipeline(state)
+        inference_cfg = state.config.get("inference", {}) or {}
+        thresholds = state.config.get("thresholds", {}) or {}
+        summary, _payloads = analyze_video_file(
+            temp_path,
+            pipeline,
+            thresholds=thresholds,
+            kpt_conf=float(inference_cfg.get("kpt_conf", 0.5)),
+            beh_kpt_conf=float(thresholds.get("kpt_conf", inference_cfg.get("kpt_conf", 0.5))),
+            track_cfg=state.config.get("tracking", {}) or {},
+            events_cfg=state.config.get("events", {}) or {},
+            target_fps=state.analysis_target_fps,
+            on_event=on_event,
+            progress=on_progress,
+            should_cancel=lambda: bool(job.get("_cancel_requested")),
+            output_path=output_path,
+        )
+        if job.get("_cancel_requested"):
+            raise AnalysisCancelled("cancelled by user")
+        # Retain only the annotated output video (like live clips), uploaded
+        # after processing completes; the raw upload is never kept.
+        if (
+            state.supabase_url
+            and state.service_role_key
+            and output_path is not None
+            and Path(output_path).is_file()
+        ):
+            uploader = SupabaseStorageUploader(
+                state.supabase_url, state.service_role_key, state.storage_bucket
+            )
+            stem = Path(job.get("filename") or "video").stem or "video"
+            output_storage_path = f"{job['username']}/outputs/{job['id']}/{stem}-annotated.mp4"
+            if uploader.upload_file(output_path, output_storage_path):
+                update(output_storage_path=output_storage_path)
+            else:
+                print(f"[analysis] annotated output not retained (upload failed): {output_storage_path}", file=sys.stderr, flush=True)
+                output_storage_path = ""
+            if job.get("_cancel_requested"):
+                raise AnalysisCancelled("cancelled by user")
+        update(status="done", progress=100, summary=summary, finished_at=_now_iso())
+    except AnalysisCancelled:
+        # Discard partial results (DB rows + retained output) on cancel.
+        with state.jobs_lock:
+            job["events"] = []
+        try:
+            _db_delete_job_events(state, job["id"], job["username"])
+        except Exception as exc:
+            print(f"[analysis] job-event cleanup failed: {exc}", file=sys.stderr, flush=True)
+        if output_storage_path and uploader is not None:
+            try:
+                uploader.delete_objects([output_storage_path])
+            except Exception as exc:
+                print(f"[analysis] retained-output cleanup failed: {exc}", file=sys.stderr, flush=True)
+        update(status="cancelled", summary=None, error="", finished_at=_now_iso())
+    except Exception as exc:
+        import traceback
+
+        traceback.print_exc()
+        update(status="failed", error=str(exc), finished_at=_now_iso())
+    finally:
+        for staged in (temp_path, output_path):
+            if staged:
+                try:
+                    Path(staged).unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+def _analysis_worker_loop(state: AppState) -> None:
+    while True:
+        job_id = state.job_queue.get()
+        if job_id is None:
+            break
+        with state.jobs_lock:
+            job = state.jobs.get(job_id)
+        if job is not None:
+            _run_analysis_job(state, job)
+
+
+def _ensure_analysis_worker(state: AppState) -> None:
+    with state.jobs_lock:
+        if state._analysis_thread is not None and state._analysis_thread.is_alive():
+            return
+        thread = threading.Thread(
+            target=_analysis_worker_loop, args=(state,), name="video-analysis", daemon=True
+        )
+        state._analysis_thread = thread
+        thread.start()
+
+
 class LoginRequest(BaseModel):
     username: str
     password: str
@@ -262,6 +496,7 @@ def create_app(
     config: Optional[dict] = None,
     auth: Optional[UserStore] = None,
     service_factory: Optional[Callable[[User], Any]] = None,
+    analysis_pipeline: Any = None,
 ) -> FastAPI:
     """Build the FastAPI app. `service_factory` injects a fake frame service
     for tests (skips real model loading)."""
@@ -297,6 +532,11 @@ def create_app(
         service_role_key=os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip(),
         storage_bucket=os.environ.get("SUPABASE_STORAGE_BUCKET", "event-media").strip()
         or "event-media",
+        analysis_pipeline=analysis_pipeline,
+        analysis_max_bytes=int(float(web_cfg.get("analysis_max_mb", 500)) * 1024 * 1024),
+        analysis_max_duration_s=float(web_cfg.get("analysis_max_duration_s", 600)),
+        analysis_target_fps=float(web_cfg.get("analysis_target_fps", 10)),
+        analysis_max_queued=int(web_cfg.get("analysis_max_queued", 10)),
     )
 
     app = FastAPI(title="LiveComputerVision Web")
@@ -750,6 +990,195 @@ def create_app(
                 state.supabase_url, state.service_role_key, state.storage_bucket
             ).delete_objects(storage_keys)
         return {"ok": True, "id": event_id, "deleted_local_files": deleted_files}
+
+    @app.post("/api/analysis")
+    async def upload_analysis(request: Request, file: UploadFile = File(...)) -> JSONResponse:
+        """Upload a video for offline behavior analysis (results only: the
+        temporary file is deleted after processing, nothing is kept)."""
+        user = current_user(request)
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in (".mp4", ".webm", ".mov", ".mkv", ".avi"):
+            raise HTTPException(status_code=415, detail="unsupported video type")
+        if state.analysis_max_queued > 0 and state.job_queue.qsize() >= state.analysis_max_queued:
+            raise HTTPException(status_code=429, detail="analysis queue is full; try again later")
+        job_id = str(uuid.uuid4())
+        temp_dir = Path(tempfile.gettempdir()) / "lcv-analysis"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        temp_path = temp_dir / f"{job_id}{suffix}"
+        size = 0
+        try:
+            with temp_path.open("wb") as out:
+                while True:
+                    chunk = await file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > state.analysis_max_bytes:
+                        raise HTTPException(status_code=413, detail="file too large")
+                    out.write(chunk)
+        except BaseException:
+            temp_path.unlink(missing_ok=True)
+            raise
+        finally:
+            await file.close()
+
+        # Probe duration/codec before queueing.
+        import cv2
+
+        capture = cv2.VideoCapture(str(temp_path))
+        try:
+            if not capture.isOpened():
+                temp_path.unlink(missing_ok=True)
+                raise HTTPException(status_code=422, detail="could not decode video file")
+            fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
+            frame_count = float(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+            if fps > 0 and frame_count > 0 and frame_count / fps > state.analysis_max_duration_s:
+                temp_path.unlink(missing_ok=True)
+                raise HTTPException(status_code=413, detail="video too long")
+        finally:
+            capture.release()
+
+        job = {
+            "id": job_id,
+            "username": user.username,
+            "filename": Path(file.filename or "video").name,
+            "status": "queued",
+            "progress": 0,
+            "error": "",
+            "summary": None,
+            "events": [],
+            "created_at": _now_iso(),
+            "started_at": None,
+            "finished_at": None,
+            "_temp_path": str(temp_path),
+        }
+        with state.jobs_lock:
+            state.jobs[job_id] = job
+        try:
+            _db_create_job(state, job)
+        except Exception as exc:
+            print(f"[analysis] job DB record failed (memory only): {exc}", file=sys.stderr, flush=True)
+        _ensure_analysis_worker(state)
+        state.job_queue.put(job_id)
+        return JSONResponse(_public_job(job), status_code=202)
+
+    @app.get("/api/analysis")
+    def list_analysis_jobs(request: Request) -> dict:
+        user = current_user(request)
+        with state.jobs_lock:
+            mine = [j for j in state.jobs.values() if j["username"] == user.username]
+        mine.sort(key=lambda j: j.get("created_at") or "", reverse=True)
+        return {"jobs": [_public_job(j, include_events=False) for j in mine]}
+
+    @app.get("/api/analysis/{job_id}")
+    def get_analysis_job(job_id: str, request: Request) -> dict:
+        user = current_user(request)
+        with state.jobs_lock:
+            job = state.jobs.get(job_id)
+            snapshot = dict(job) if job is not None else None
+            if snapshot is not None:
+                snapshot["events"] = list(job.get("events") or [])
+        if snapshot is None or snapshot["username"] != user.username:
+            raise HTTPException(status_code=404, detail="job not found")
+        return _public_job(snapshot, include_events=True)
+
+    @app.post("/api/analysis/{job_id}/cancel")
+    def cancel_analysis_job(job_id: str, request: Request) -> dict:
+        user = current_user(request)
+        with state.jobs_lock:
+            job = state.jobs.get(job_id)
+            if job is None or job["username"] != user.username:
+                raise HTTPException(status_code=404, detail="job not found")
+            if job["status"] not in ("queued", "processing"):
+                raise HTTPException(status_code=409, detail="job already finished")
+            job["_cancel_requested"] = True
+            return _public_job(job, include_events=False)
+
+    @app.delete("/api/analysis/{job_id}")
+    def delete_analysis_job(job_id: str, request: Request) -> dict:
+        """Permanently delete one finished analysis: its event rows, the job
+        row, and the stored videos. A running job must be cancelled first."""
+        user = current_user(request)
+        with state.jobs_lock:
+            job = state.jobs.get(job_id)
+            if job is None or job["username"] != user.username:
+                raise HTTPException(status_code=404, detail="job not found")
+            if job["status"] in ("queued", "processing"):
+                raise HTTPException(status_code=409, detail="cancel the analysis before deleting it")
+            storage_keys = [k for k in (job.get("output_storage_path"), job.get("storage_path")) if k]
+        if state.database_url:
+            try:
+                _db_delete_job_events(state, job_id, user.username)
+                _db_delete_job(state, job_id, user.username)
+            except Exception as exc:
+                # Keep the job listed so the user can retry; nothing half-deleted is hidden.
+                print(f"[analysis] delete failed for {job_id}: {exc}", file=sys.stderr, flush=True)
+                raise HTTPException(status_code=502, detail="could not delete from the database") from None
+        if storage_keys and state.supabase_url and state.service_role_key:
+            try:
+                SupabaseStorageUploader(
+                    state.supabase_url, state.service_role_key, state.storage_bucket
+                ).delete_objects(storage_keys)
+            except Exception as exc:
+                print(f"[analysis] storage cleanup failed for {job_id}: {exc}", file=sys.stderr, flush=True)
+        with state.jobs_lock:
+            state.jobs.pop(job_id, None)
+        return {"ok": True, "id": job_id}
+
+    @app.get("/api/analysis/{job_id}/video")
+    def analysis_video(job_id: str, request: Request):
+        user = current_user(request)
+        with state.jobs_lock:
+            job = state.jobs.get(job_id)
+            storage_path = job.get("output_storage_path", "") if job else ""
+            username = job["username"] if job else None
+        if job is None or username != user.username:
+            raise HTTPException(status_code=404, detail="job not found")
+        if not storage_path or not (state.supabase_url and state.service_role_key):
+            raise HTTPException(
+                status_code=404, detail="annotated output video is not available for this job"
+            )
+        signed = SupabaseStorageUploader(
+            state.supabase_url, state.service_role_key, state.storage_bucket
+        ).signed_url(storage_path)
+        if not signed:
+            raise HTTPException(status_code=404, detail="video object not found in storage")
+        if request.query_params.get("stream") == "1":
+            encoder = _ffmpeg_video_encoder()
+            ffmpeg = shutil.which("ffmpeg")
+            if encoder and ffmpeg:
+                command = [
+                    ffmpeg, "-v", "error", "-i", signed,
+                    "-an", "-c:v", encoder, "-preset", "veryfast", "-crf", "23",
+                    "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                    "-f", "mp4", "-",
+                ]
+                proc = subprocess.Popen(
+                    command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+                )
+                if proc.stdout is not None:
+
+                    def generate():
+                        try:
+                            while True:
+                                chunk = proc.stdout.read(64 * 1024)
+                                if not chunk:
+                                    break
+                                yield chunk
+                        finally:
+                            if proc.poll() is None:
+                                proc.terminate()
+                            try:
+                                proc.stdout.close()
+                            except Exception:
+                                pass
+
+                    return StreamingResponse(
+                        generate(),
+                        media_type="video/mp4",
+                        headers={"Content-Disposition": f'inline; filename="{Path(storage_path).name}"'},
+                    )
+        return RedirectResponse(signed, status_code=307)
 
     @app.get("/api/files/{file_path:path}")
     def serve_file(file_path: str, request: Request):

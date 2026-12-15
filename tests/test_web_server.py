@@ -5,16 +5,51 @@ models/GPU/camera). Run: python -m unittest discover -s tests -v
 import json
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 from server import create_app  # noqa: E402
+from src.models import PoseDetection  # noqa: E402
+from src.pipeline import PipelineResult  # noqa: E402
 from src.web.auth import UserStore  # noqa: E402
+
+
+class FakeAnalysisPipeline:
+    """Static pose per frame (no behavior events, just plumbing)."""
+
+    def process_frame(self, seq, frame, submitted_at=None):
+        kpts = np.zeros((17, 3), dtype=np.float32)
+        kpts[:, 2] = 0.9
+        kpts[:, 0] = np.linspace(40, 56, 17)
+        kpts[:, 1] = np.linspace(30, 46, 17)
+        return PipelineResult(
+            seq=int(seq),
+            submitted_at=float(submitted_at or 0.0),
+            finished_at=float(submitted_at or 0.0),
+            pose_ms=1.0,
+            total_ms=1.0,
+            poses=[
+                PoseDetection(
+                    track_id=1,
+                    bbox=np.array([10, 10, 60, 60], dtype=np.float32),
+                    conf=0.9,
+                    keypoints=kpts,
+                )
+            ],
+            phones=[],
+            detector_ran=False,
+            detect_ms=0.0,
+            faces={},
+        )
 
 
 class TestEventsApi(unittest.TestCase):
@@ -56,6 +91,7 @@ class TestEventsApi(unittest.TestCase):
             config,
             auth,
             service_factory=lambda user: SimpleNamespace(record_enabled=False),
+            analysis_pipeline=FakeAnalysisPipeline(),
         )
 
     def tearDown(self):
@@ -131,6 +167,74 @@ class TestEventsApi(unittest.TestCase):
             self.assertFalse((self.owner_dir / "snapshots" / "a.jpg").exists())
             self.assertFalse((self.owner_dir / "clips" / "a.mp4").exists())
 
+    def _video_bytes(self) -> bytes:
+        import cv2
+
+        path = Path(self._tmp.name) / "upload.mp4"
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64))
+        self.assertTrue(writer.isOpened())
+        for _ in range(10):
+            writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
+        writer.release()
+        return path.read_bytes()
+
+    def _upload_and_wait(self, client) -> dict:
+        resp = client.post(
+            "/api/analysis",
+            files={"file": ("clip.mp4", self._video_bytes(), "video/mp4")},
+        )
+        self.assertEqual(resp.status_code, 202, resp.text)
+        job = resp.json()
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            detail = client.get(f"/api/analysis/{job['id']}")
+            self.assertEqual(detail.status_code, 200)
+            job = detail.json()
+            if job["status"] in ("done", "failed"):
+                break
+            time.sleep(0.05)
+        return job
+
+    def test_owner_can_upload_and_analyze_video(self):
+        with TestClient(self.app) as client:
+            login = client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            self.assertEqual(login.status_code, 200)
+            job = self._upload_and_wait(client)
+            self.assertEqual(job["status"], "done", job.get("error"))
+            self.assertEqual(job["summary"]["frames_processed"], 10)
+            self.assertEqual(job["username"], "owner")
+            # Process-and-discard: temporary upload and annotated output
+            # staging are gone afterwards (no Storage configured here).
+            time.sleep(0.3)
+            staged = Path(tempfile.gettempdir()) / "lcv-analysis" / f"{job['id']}.mp4"
+            self.assertFalse(staged.exists())
+            staged_out = Path(tempfile.gettempdir()) / "lcv-analysis" / f"{job['id']}-out.mp4"
+            self.assertFalse(staged_out.exists())
+            self.assertEqual(client.get(f"/api/analysis/{job['id']}/video").status_code, 404)
+
+    def test_showcase_can_upload_but_jobs_are_isolated(self):
+        with TestClient(self.app) as client:
+            login = client.post(
+                "/api/login", json={"username": "showcase", "password": "showcase-pass"}
+            )
+            self.assertEqual(login.status_code, 200)
+            job = self._upload_and_wait(client)
+            self.assertEqual(job["status"], "done", job.get("error"))
+
+            # Owner cannot see showcase's job detail.
+            client.post("/api/logout")
+            login = client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            self.assertEqual(login.status_code, 200)
+            self.assertEqual(client.get(f"/api/analysis/{job['id']}").status_code, 404)
+
+    def test_analysis_requires_login(self):
+        with TestClient(self.app) as client:
+            resp = client.post(
+                "/api/analysis",
+                files={"file": ("clip.mp4", self._video_bytes(), "video/mp4")},
+            )
+            self.assertEqual(resp.status_code, 401)
+
     def test_clear_requires_owner(self):
         with TestClient(self.app) as client:
             self.assertEqual(client.request("DELETE", "/api/events").status_code, 401)
@@ -146,6 +250,97 @@ class TestEventsApi(unittest.TestCase):
             "phone_use",
             (self.owner_dir / "events.jsonl").read_text(encoding="utf-8"),
         )
+
+
+class BlockingPipeline(FakeAnalysisPipeline):
+    """Blocks inside the first frame until the test releases it."""
+
+    def __init__(self):
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def process_frame(self, seq, frame, submitted_at=None):
+        self.entered.set()
+        self.release.wait(timeout=10.0)
+        return super().process_frame(seq, frame, submitted_at=submitted_at)
+
+
+class TestAnalysisCancel(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        auth = UserStore(root / "auth.db")
+        auth.ensure_user("owner", "owner-pass", "owner")
+        config = {
+            "web": {},
+            "inference": {},
+            "thresholds": {},
+            "tracking": {},
+            "events": {},
+            "alerts": {},
+            "recording": {"output_dir": str(root / "events")},
+        }
+        self.pipeline = BlockingPipeline()
+        self.app = create_app(
+            config,
+            auth,
+            service_factory=lambda user: SimpleNamespace(record_enabled=False),
+            analysis_pipeline=self.pipeline,
+        )
+
+    def tearDown(self):
+        self.pipeline.release.set()
+        self._tmp.cleanup()
+
+    def _video_bytes(self) -> bytes:
+        import cv2
+
+        path = Path(self._tmp.name) / "upload.mp4"
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64))
+        self.assertTrue(writer.isOpened())
+        for _ in range(10):
+            writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
+        writer.release()
+        return path.read_bytes()
+
+    def test_cancel_processing_job(self):
+        with TestClient(self.app) as client:
+            login = client.post(
+                "/api/login", json={"username": "owner", "password": "owner-pass"}
+            )
+            self.assertEqual(login.status_code, 200)
+            resp = client.post(
+                "/api/analysis",
+                files={"file": ("clip.mp4", self._video_bytes(), "video/mp4")},
+            )
+            self.assertEqual(resp.status_code, 202, resp.text)
+            job_id = resp.json()["id"]
+
+            # Wait until the worker is inside the (blocked) pipeline.
+            deadline = time.time() + 10.0
+            while not self.pipeline.entered.is_set() and time.time() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(self.pipeline.entered.is_set())
+
+            cancel = client.post(f"/api/analysis/{job_id}/cancel")
+            self.assertEqual(cancel.status_code, 200, cancel.text)
+
+            self.pipeline.release.set()
+            deadline = time.time() + 10.0
+            detail = {}
+            while time.time() < deadline:
+                detail = client.get(f"/api/analysis/{job_id}").json()
+                if detail.get("status") in ("cancelled", "failed", "done"):
+                    break
+                time.sleep(0.05)
+            self.assertEqual(detail.get("status"), "cancelled")
+            self.assertEqual(detail.get("events"), [])
+            self.assertIsNone(detail.get("summary"))
+
+            # Cancelling again is a conflict; temp staging is gone.
+            self.assertEqual(client.post(f"/api/analysis/{job_id}/cancel").status_code, 409)
+            staged = Path(tempfile.gettempdir()) / "lcv-analysis" / f"{job_id}.mp4"
+            self.assertFalse(staged.exists())
 
 
 if __name__ == "__main__":

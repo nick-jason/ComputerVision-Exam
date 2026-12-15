@@ -2,6 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { clearEvents, deleteEvent, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin, streamFileUrl, streamUrl } from "./api";
 import { clearCanvas, drawResult } from "./overlay";
+import { behaviorLabel } from "./lib/behaviors";
+import Analysis from "./pages/Analysis";
+import Results from "./pages/Results";
 import type { EventRow, FrameResult, User } from "./types";
 
 const CAPTURE_WIDTH = 640;
@@ -9,18 +12,16 @@ const CAPTURE_INTERVAL_MS = 100; // ~10 fps uploads; server inference is the bot
 const LOG_PAGE_SIZE = 25;
 const SIDEBAR_EVENTS = 8;
 
-type Page = "live" | "logs";
+type Page = "live" | "logs" | "analysis" | "results";
 // Hash routes so back/forward, refresh and bookmarks keep the current page.
-const pageFromHash = (): Page => (window.location.hash === "#/logs" ? "logs" : "live");
-
-// "phone_use+hand_to_body" -> "Phone use + Hand to body"
-function behaviorLabel(behavior: string): string {
-  return behavior
-    .split("+")
-    .map((part) => part.replace(/_/g, " "))
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" + ");
-}
+const pageFromHash = (): Page =>
+  window.location.hash === "#/logs"
+    ? "logs"
+    : window.location.hash === "#/analysis"
+      ? "analysis"
+      : window.location.hash === "#/results"
+        ? "results"
+        : "live";
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -490,7 +491,7 @@ export default function App() {
   }
 
   const isOwner = user.role === "owner";
-  const view: Page = isOwner ? page : "live"; // showcase saves nothing, so it has no log page
+  const view: Page = isOwner || page === "analysis" || page === "results" ? page : "live"; // showcase saves no live logs, but can use Analysis/Results
   const alertsNow = latest?.alerts ?? [];
   const activeNow = latest?.active_events ?? [];
   const showAlertBadge = alertsNow.length > 0 || activeNow.length > 0;
@@ -502,16 +503,22 @@ export default function App() {
     <div className="page">
       <header className="topbar">
         <h1>LiveComputerVision</h1>
-        {isOwner && (
-          <nav className="navbar" aria-label="Pages">
-            <a href="#/live" className={view === "live" ? "nav-btn active" : "nav-btn"} aria-current={view === "live" ? "page" : undefined}>
-              Live
-            </a>
+        <nav className="navbar" aria-label="Pages">
+          <a href="#/live" className={view === "live" ? "nav-btn active" : "nav-btn"} aria-current={view === "live" ? "page" : undefined}>
+            Live
+          </a>
+          <a href="#/analysis" className={view === "analysis" ? "nav-btn active" : "nav-btn"} aria-current={view === "analysis" ? "page" : undefined}>
+            Video Analysis
+          </a>
+          <a href="#/results" className={view === "results" ? "nav-btn active" : "nav-btn"} aria-current={view === "results" ? "page" : undefined}>
+            Analysis Results
+          </a>
+          {isOwner && (
             <a href="#/logs" className={view === "logs" ? "nav-btn active" : "nav-btn"} aria-current={view === "logs" ? "page" : undefined}>
               Event log
             </a>
-          </nav>
-        )}
+          )}
+        </nav>
         <div className="user-chip">
           <span className="muted">
             {user.username} · {user.role}
@@ -830,6 +837,12 @@ export default function App() {
           )}
         </section>
       )}
+      <div style={{ display: view === "analysis" ? "block" : "none" }}>
+        <Analysis />
+      </div>
+      <div style={{ display: view === "results" ? "block" : "none" }}>
+        <Results />
+      </div>
       {viewer && (
         <div
           className="viewer-backdrop"

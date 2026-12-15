@@ -25,12 +25,17 @@ import yaml
 
 from src.behaviors import (
     body_motion,
+    hand_raise,
     hand_to_body,
+    hands_hidden,
     head_motion,
+    head_turn,
     interaction_pairs,
+    lean,
     phone_near_person,
     phone_use,
     sleeping,
+    stand_up,
     talking,
     walking,
 )
@@ -39,7 +44,7 @@ from src.capture import FrameSource
 from src.device import configure_torch, describe, resolve_device
 from src.events import EventManager
 from src.logger import EventLogger
-from src.models import FaceEngine, ObjectEngine, PoseEngine, engine_path
+from src.models import FaceEngine, ObjectEngine, PoseEngine, engine_path, onnx_path
 from src.pipeline import PipelineEngine, PipelineResult
 from src.overlay import FpsMeter, draw_hud, draw_phone_boxes, draw_pose
 from src.recorder import Recorder
@@ -90,6 +95,20 @@ DEFAULTS: dict[str, Any] = {
         "walking_min_duration_s": 1.2,
         "walking_speed": 0.12,
         "walking_gait": 0.6,
+        "head_turn": 0.35,
+        "head_turn_hold_s": 1.0,
+        "lean": 0.35,
+        "lean_hold_s": 1.5,
+        "hands_hidden_hold_s": 3.0,
+        "stand_rise": 0.6,
+        "hand_raise_hold_s": 1.0,
+        # Rules that run. head_turn/lean/hands_hidden are common in normal
+        # sessions, so they stay off until enabled here.
+        "rules": [
+            "head_motion", "body_motion", "hand_to_body", "phone_use",
+            "talking", "interaction", "sleeping", "walking",
+            "stand_up", "hand_raise",
+        ],
     },
     "events": {
         "onset_s": {
@@ -101,6 +120,11 @@ DEFAULTS: dict[str, Any] = {
             "interaction": 1.0,
             "sleeping": 0.5,
             "walking": 0.5,
+            "stand_up": 0.3,
+            "hand_raise": 0.5,
+            "head_turn": 0.5,
+            "lean": 0.5,
+            "hands_hidden": 0.5,
         },
         "release_s": 0.5,
         "cooldown_s": 4.0,
@@ -181,7 +205,9 @@ def evaluate_behaviors(
     counts = {
         "head": 0, "body": 0, "hand": 0, "phone": 0, "talk": 0,
         "interact": 0, "sleep": 0, "walk": 0,
+        "turn": 0, "lean": 0, "hidden": 0, "stand": 0, "raise": 0,
     }
+    enabled_rules = set(thresholds.get("rules") or [])
     tags_by_track: dict[int, list[str]] = {}
     for track_id, state in tracker.tracks.items():
         tags: list[str] = []
@@ -245,6 +271,43 @@ def evaluate_behaviors(
         ).active:
             tags.append("WALK")
             counts["walk"] += 1
+        if "head_turn" in enabled_rules and head_turn(
+            state,
+            kpt_conf=kpt_conf,
+            threshold=float(thresholds.get("head_turn", 0.35)),
+            hold_s=float(thresholds.get("head_turn_hold_s", 1.0)),
+        ).active:
+            tags.append("TURN")
+            counts["turn"] += 1
+        if "lean" in enabled_rules and lean(
+            state,
+            kpt_conf=kpt_conf,
+            threshold=float(thresholds.get("lean", 0.35)),
+            hold_s=float(thresholds.get("lean_hold_s", 1.5)),
+        ).active:
+            tags.append("LEAN")
+            counts["lean"] += 1
+        if "hands_hidden" in enabled_rules and hands_hidden(
+            state,
+            kpt_conf=min(kpt_conf, 0.3),
+            hold_s=float(thresholds.get("hands_hidden_hold_s", 3.0)),
+        ).active:
+            tags.append("HIDDEN")
+            counts["hidden"] += 1
+        if "stand_up" in enabled_rules and stand_up(
+            state,
+            kpt_conf=kpt_conf,
+            rise_threshold=float(thresholds.get("stand_rise", 0.6)),
+        ).active:
+            tags.append("STAND")
+            counts["stand"] += 1
+        if "hand_raise" in enabled_rules and hand_raise(
+            state,
+            kpt_conf=min(kpt_conf, 0.3),
+            hold_s=float(thresholds.get("hand_raise_hold_s", 1.0)),
+        ).active:
+            tags.append("RAISE")
+            counts["raise"] += 1
         if tags:
             tags_by_track[int(track_id)] = tags
 
@@ -275,6 +338,11 @@ def evaluate_behaviors(
         "INTERACT": "interaction",
         "SLEEP": "sleeping",
         "WALK": "walking",
+        "TURN": "head_turn",
+        "LEAN": "lean",
+        "HIDDEN": "hands_hidden",
+        "STAND": "stand_up",
+        "RAISE": "hand_raise",
     }
     active_map: dict[int, dict[str, float]] = {}
     for track_id, tags in tags_by_track.items():
@@ -288,21 +356,28 @@ def evaluate_behaviors(
 
 
 def _load_model(cls, weights: str, device: str, imgsz: int, **kwargs):
-    """Build a Pose/ObjectEngine, preferring a prebuilt TensorRT engine.
+    """Build a Pose/ObjectEngine, preferring a prebuilt optimized artifact.
 
-    Engines skip the per-launch cuDNN kernel search, so their warmup is
-    sub-second; it runs here so a broken engine falls back to .pt at startup
-    instead of killing the worker on its first frame."""
+    Order: TensorRT engine (CUDA only, fastest locally), then ONNX
+    (portable, tools/export_onnx.py), then the configured weights (.pt).
+    Artifacts skip per-launch kernel search, so each is warmed up here;
+    a broken one falls back at startup instead of killing the worker."""
+    candidates = []
     engine = engine_path(weights, imgsz, device)
     if engine:
+        candidates.append((engine, "TensorRT"))
+    onnx = onnx_path(weights, imgsz)
+    if onnx:
+        candidates.append((onnx, "ONNX"))
+    for path, label in candidates:
         try:
-            model = cls(weights=engine, device=device, imgsz=imgsz, **kwargs)
+            model = cls(weights=path, device=device, imgsz=imgsz, **kwargs)
             started = time.perf_counter()
             model.warmup()
-            print(f"[m1] TensorRT {engine} ready ({1000 * (time.perf_counter() - started):.0f} ms warmup)")
+            print(f"[m1] {label} {path} ready ({1000 * (time.perf_counter() - started):.0f} ms warmup)")
             return model
         except Exception as exc:
-            print(f"[m1] engine {engine} failed, using {weights}: {exc}", file=sys.stderr, flush=True)
+            print(f"[m1] {label} {path} failed, using {weights}: {exc}", file=sys.stderr, flush=True)
     return cls(weights=weights, device=device, imgsz=imgsz, **kwargs)
 
 
