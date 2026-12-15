@@ -112,5 +112,100 @@ class TestEnginePath(unittest.TestCase):
             self.assertIsNone(engine_path(str(Path(tmp) / "x.onnx"), 640, "cuda:0"))
 
 
+class TestOnnxPath(unittest.TestCase):
+    def test_matches_imgsz_and_prefers_fp16(self):
+        import tempfile
+
+        from src.models import onnx_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pt = Path(tmp) / "yolo26n-pose.pt"
+            fp16 = Path(tmp) / "yolo26n-pose-640-fp16.onnx"
+            fp16.touch()
+            (Path(tmp) / "yolo26n-pose-640-fp32.onnx").touch()
+            self.assertEqual(onnx_path(str(pt), 640), str(fp16))
+            self.assertIsNone(onnx_path(str(pt), 480))  # size mismatch -> .pt
+            self.assertIsNone(onnx_path(str(fp16), 640))  # already explicit .onnx
+
+    def test_fp32_used_when_no_fp16(self):
+        import tempfile
+
+        from src.models import onnx_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pt = Path(tmp) / "yolo26n.pt"
+            fp32 = Path(tmp) / "yolo26n-960-fp32.onnx"
+            fp32.touch()
+            self.assertEqual(onnx_path(str(pt), 960), str(fp32))
+
+    def test_target_names_include_precision(self):
+        from src.models import onnx_target
+
+        self.assertEqual(
+            onnx_target("models/yolo26n-pose.pt", 640, half=True),
+            Path("models/yolo26n-pose-640-fp16.onnx"),
+        )
+        self.assertEqual(
+            onnx_target("models/yolo26n.pt", 960, half=False),
+            Path("models/yolo26n-960-fp32.onnx"),
+        )
+
+
+def _fake_model_class(fail_suffixes=()):
+    class FakeModel:
+        def __init__(self, weights=None, device=None, imgsz=None, **kwargs):
+            self.weights = str(weights)
+            if fail_suffixes and self.weights.endswith(fail_suffixes):
+                raise RuntimeError("broken artifact")
+
+        def warmup(self):
+            pass
+
+    return FakeModel
+
+
+class TestLoadModelOptimization(unittest.TestCase):
+    def _setup_files(self, tmp, *names):
+        for name in names:
+            (Path(tmp) / name).touch()
+        return str(Path(tmp) / "yolo26n-pose.pt")
+
+    def test_prefers_onnx_over_pt(self):
+        import tempfile
+
+        from app import _load_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pt = self._setup_files(tmp, "yolo26n-pose-640-fp16.onnx")
+            model = _load_model(_fake_model_class(), pt, device="cpu", imgsz=640)
+            self.assertTrue(model.weights.endswith("-640-fp16.onnx"), model.weights)
+
+    def test_falls_back_to_pt_when_onnx_broken(self):
+        import tempfile
+
+        from app import _load_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pt = self._setup_files(tmp, "yolo26n-pose-640-fp16.onnx")
+            model = _load_model(
+                _fake_model_class(fail_suffixes=(".onnx",)), pt, device="cpu", imgsz=640
+            )
+            self.assertTrue(model.weights.endswith(".pt"), model.weights)
+
+    def test_prefers_engine_over_onnx_on_cuda(self):
+        import tempfile
+
+        from app import _load_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pt = self._setup_files(
+                tmp, "yolo26n-pose-640.engine", "yolo26n-pose-640-fp16.onnx"
+            )
+            model = _load_model(
+                _fake_model_class(), pt, device="cuda:0", imgsz=640
+            )
+            self.assertTrue(model.weights.endswith(".engine"), model.weights)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

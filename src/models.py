@@ -126,6 +126,31 @@ def engine_path(weights: str, imgsz: int, device: str) -> Optional[str]:
     return str(engine) if engine.exists() else None
 
 
+def onnx_target(weights: str, imgsz: int, half: bool = True) -> Path:
+    """Canonical ONNX export path for these .pt weights at this imgsz.
+
+    tools/export_onnx.py writes here; onnx_path() looks here. FP16 (GPU)
+    is preferred, FP32 is the CPU/compat fallback."""
+    path = Path(weights)
+    precision = "fp16" if half else "fp32"
+    return path.with_name(f"{path.stem}-{int(imgsz)}-{precision}.onnx")
+
+
+def onnx_path(weights: str, imgsz: int) -> Optional[str]:
+    """Prebuilt ONNX model for these .pt weights at this imgsz, if present.
+
+    Unlike TensorRT engines, ONNX is portable (CPU or GPU runtime), so
+    there is no device gate; a different --imgsz falls back to .pt."""
+    path = Path(weights)
+    if path.suffix.lower() != ".pt":
+        return None
+    for half in (True, False):  # FP16 first, then FP32
+        candidate = onnx_target(weights, imgsz, half=half)
+        if candidate.exists():
+            return str(candidate)
+    return None
+
+
 class PoseEngine:
     """YOLO26n-pose with built-in tracking (ByteTrack by default)."""
 

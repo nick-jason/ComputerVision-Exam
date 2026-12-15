@@ -44,7 +44,7 @@ from src.capture import FrameSource
 from src.device import configure_torch, describe, resolve_device
 from src.events import EventManager
 from src.logger import EventLogger
-from src.models import FaceEngine, ObjectEngine, PoseEngine, engine_path
+from src.models import FaceEngine, ObjectEngine, PoseEngine, engine_path, onnx_path
 from src.pipeline import PipelineEngine, PipelineResult
 from src.overlay import FpsMeter, draw_hud, draw_phone_boxes, draw_pose
 from src.recorder import Recorder
@@ -356,21 +356,28 @@ def evaluate_behaviors(
 
 
 def _load_model(cls, weights: str, device: str, imgsz: int, **kwargs):
-    """Build a Pose/ObjectEngine, preferring a prebuilt TensorRT engine.
+    """Build a Pose/ObjectEngine, preferring a prebuilt optimized artifact.
 
-    Engines skip the per-launch cuDNN kernel search, so their warmup is
-    sub-second; it runs here so a broken engine falls back to .pt at startup
-    instead of killing the worker on its first frame."""
+    Order: TensorRT engine (CUDA only, fastest locally), then ONNX
+    (portable, tools/export_onnx.py), then the configured weights (.pt).
+    Artifacts skip per-launch kernel search, so each is warmed up here;
+    a broken one falls back at startup instead of killing the worker."""
+    candidates = []
     engine = engine_path(weights, imgsz, device)
     if engine:
+        candidates.append((engine, "TensorRT"))
+    onnx = onnx_path(weights, imgsz)
+    if onnx:
+        candidates.append((onnx, "ONNX"))
+    for path, label in candidates:
         try:
-            model = cls(weights=engine, device=device, imgsz=imgsz, **kwargs)
+            model = cls(weights=path, device=device, imgsz=imgsz, **kwargs)
             started = time.perf_counter()
             model.warmup()
-            print(f"[m1] TensorRT {engine} ready ({1000 * (time.perf_counter() - started):.0f} ms warmup)")
+            print(f"[m1] {label} {path} ready ({1000 * (time.perf_counter() - started):.0f} ms warmup)")
             return model
         except Exception as exc:
-            print(f"[m1] engine {engine} failed, using {weights}: {exc}", file=sys.stderr, flush=True)
+            print(f"[m1] {label} {path} failed, using {weights}: {exc}", file=sys.stderr, flush=True)
     return cls(weights=weights, device=device, imgsz=imgsz, **kwargs)
 
 

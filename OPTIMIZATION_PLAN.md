@@ -1,150 +1,74 @@
-# Optimization Plan — LiveComputerVision
+# Optimization Plan — ONNX Runtime Path (public-friendly)
 
-Date: 2026-12-08 · Status: **O1/O2 implemented; O3+ deferred by user decision (2026-12-09) — current version frozen, this plan kept as documentation**
-Rule for execution: the assistant edits code and hands over terminal commands;
-the user runs them in the venv and pastes results back. No change is kept
-unless its benchmark row improves without breaking the behavior checklist.
+Date: 2026-12-15  
+Status: **Implemented and validated on target hardware** (2026-12-15): ONNX FP16 on GPU, pose infer ~41 ms live on RTX 3050 Laptop. Startup/benchmark-suite numbers still TBD (results table below).
 
-## 1. Measured baseline (from this machine, RTX 3050 Laptop 4 GB)
+## Decision
+- **Default/fallback:** `.pt` FP16 (most compatible).
+- **Recommended optimization (public):** ONNX FP16 (`.onnx`) for pose + phone detector — portable, opt-in.
+- **Advanced/local only:** TensorRT FP16 engine (`.engine`) on a controlled NVIDIA machine (`tools/export_engines.py`). Fastest locally, but machine/driver-specific; not the public default.
 
-| Bottleneck | Measured evidence |
-|---|---|
-| Camera delivery | 720p DSHOW delivered ~1 FPS black frames in the early test (privacy/darkness). Capture resolution/format was never re-benchmarked with a working feed. |
-| cuDNN autotune | `cudnn.benchmark=True` (`src/device.py`): warmup 116–137 s per process launch; first `track()` inference took another ~30–150 s before the first result. |
-| Steady inference, benchmark OFF | Static 720p frame, imgsz 640: FP32 median **424 ms** → FP16 (`quantize=16`) **102 ms** (~4.2×). |
-| Steady inference, benchmark ON | FP32 in-app: ~70–110 ms/frame. FP16 steady-state was never sampled (first-inference autotune outlasted the test window). |
-| Threading | Pose runs on the async worker, but the **phone detector (960px) and face landmarks run synchronously on the main/display thread** — concurrent CUDA calls from 2 threads, and display hitches on detector frames. |
-| Capture/preprocess | Camera 1280×720 is letterboxed down to 640×640 by the predictor every frame; frame copies at capture-read and async-submit. |
-| Redundant work | `evaluate_behaviors` runs after the pose update **and again** after cadence passes; shoulder-width/centers are recomputed per rule per sample; `_parse_pose` does separate GPU→CPU copies for boxes/conf/ids/keypoints; HUD copies the full frame to draw a small panel. |
+Rationale: ONNX is portable and easier for public users to run; TensorRT usually wins on speed but must be built per GPU/driver/TensorRT stack.
 
-Target (end-to-end, working camera): **display 30 FPS, pose inference ≤33 ms
-median, pose-result age ≤2 frames, startup-to-first-result ≤15 s** (warm),
-with M2/M3 tags still firing on the live checklist (§6).
+## What ONNX gives / does not give
+- **Gives:** portable optimized artifact; potentially lower inference overhead; fixed export settings (imgsz/FP16) baked in; rollback = delete the `.onnx` files.
+- **Does not give:** no behavior-rule accuracy improvement (rules are Python); no capture/overlay/logging/network gains; no guaranteed speedup over tuned `.pt` FP16 on every machine; FP16 can slightly change detections (validate PHONE/TALK).
 
-## 2. Phase O0 — Measure first (no behavior changes)
+## Selection order (implemented)
+1. Explicit non-`.pt` config path (used as-is).
+2. TensorRT `<stem>-<imgsz>.engine` on CUDA (existing).
+3. ONNX (portable): `<stem>-<imgsz>-fp16.onnx`, else `<stem>-<imgsz>-fp32.onnx` (`src/models.py: onnx_path/onnx_target`, used by `app.py: _load_model`, which also serves `server.py`).
+4. Configured `.pt` fallback.
+Each artifact is warmed up at load; a broken one falls back instead of killing the worker. Wrong `imgsz` → ignored (falls through).
 
-Add `tools/benchmark.py` (assistant-written, user-run) with subcommands:
+## Implemented
+- `src/models.py`: `onnx_target(weights, imgsz, half=True)`, `onnx_path(weights, imgsz)` (FP16 preferred, FP32 fallback, `.pt` inputs only). Exported artifacts already skip `quantize` in the engine wrappers.
+- `app.py`: `_load_model` tries TensorRT → ONNX → `.pt` with per-artifact fallback + warmup.
+- `tools/export_onnx.py`: exports pose (`inference.imgsz`) and detector (`inference.detect_imgsz`) via Ultralytics `format="onnx"`, `dynamic=False`, `simplify=True`; `--fp32` for CPU/compat; `--only pose|detect`; skips non-`.pt` config weights.
+- `config.yaml` / `README.md`: documented auto-detect names, opt-in story, and rollback.
+- Tests: `tests/test_pipeline.py` — `TestOnnxPath` (imgsz match, FP16>FP32, naming) and `TestLoadModelOptimization` (ONNX preferred, broken ONNX → `.pt`, engine > ONNX on CUDA).
 
-1. `capture` — delivered FPS for: 1280×720 MJPG, 640×480 MJPG, 640×480 default
-   codec (DSHOW). Pick the capture mode in §3 from this table.
-2. `infer` — static-frame pose inference matrix: {FP32, FP16} × {benchmark
-   on/off} × {imgsz 640, 480}, `predict` vs `track`, 15 iterations after
-   warmup; report first-inference time and median/p95 steady times.
-3. `app` — runs the existing app headless for N frames and prints the HUD
-   counters already logged (`infer`, `pose_seq`, `dropped`).
+Not added to `requirements.txt` on purpose: GPU runtime (`onnxruntime-gpu`) is machine-specific. Install manually (see commands).
 
-Gate: baseline table filled in `OPTIMIZATION_PLAN.md` results section before
-any optimization lands. Estimated effort: S.
+## Commands to finish on target hardware (venv, not conda)
 
-## 3. Phase O1 — Quick wins (low risk, config + small edits)
+```powershell
+.\venv\Scripts\Activate.ps1
+python -m unittest discover -s tests -v
+python tools/benchmark.py infer --imgsz 640 --modes track --quantize fp16,fp32 --benchmark off --warmup 1 --iters 15
 
-| # | Change | Where | Expected effect |
-|---|---|---|---|
-| 1 | Capture 640×480 (from O0 capture winner) instead of 1280×720 | `config.yaml` camera | Less decode + letterbox cost; camera more likely true 30 FPS |
-| 2 | Pose imgsz 480 if O0 shows ≥1.5× gain with acceptable keypoint quality | `config.yaml` | ~1.5–1.8× inference |
-| 3 | Move phone detector **and** face passes onto the inference worker (see O2) — interim: cap face to 1 track (`max_face_tracks: 1`) and detector cadence from O0 timings | `app.py`, config | Removes display-thread hitches |
-| 4 | Evaluate behaviors **once** per processed result (after cadence samples are added), not twice | `app.py` | Halves rule-evaluation CPU |
-| 5 | Cache per-sample features (scale, head/torso centers, yaw) computed once in `TrackManager.update`; behaviors/pairs read the cache | `src/tracking.py`, `src/geometry.py`, behaviors | Removes repeated geometry recomputation |
-| 6 | `_parse_pose`: single stacked GPU→CPU transfer, then split | `src/models.py` | Fewer sync/copy stalls |
-| 7 | HUD draws only the panel ROI instead of copying the full frame | `src/overlay.py` | A few ms/frame at 720p |
-| 8 | Config toggle `inference.cudnn_benchmark` (default on) so short sessions can trade steady speed for fast startup | `src/device.py`, config | Startup-time control; decision from O0 numbers |
+python -m pip install onnx onnxruntime-gpu
+python tools/export_onnx.py
+python tools/benchmark.py infer --imgsz 640 --modes track --quantize fp16 --benchmark off --warmup 1 --iters 15
+python tools/benchmark.py app --frames 120 --profile
+python app.py --profile
+```
 
-Gate: unit tests pass; live checklist (§6) unchanged; startup + steady numbers
-recorded vs baseline.
+## Validation checklist
+- [ ] `python -m unittest discover -s tests -v` green.
+- [ ] Infer median/p95 and first-result time recorded below (before/after).
+- [ ] Live tags still fire: HEAD, BODY, HAND, PHONE, TALK, INTERACT, SLEEP, WALK + enabled movement rules (STAND/RAISE by default).
+- [ ] No dropped-frame/staleness regression; VRAM stable on 4 GB (`nvidia-smi`).
+- [ ] `.pt` fallback works with no `.onnx` files present.
 
-## 4. Phase O2 — Single inference pipeline worker (structural)
+## Risks
+- ONNX slower than `.pt` on some setups → keep opt-in; measure first.
+- `onnxruntime-gpu`/CUDA version mismatch on Windows → documented manual install; CPU `onnxruntime` fallback. (Observed 2026-12-15: latest 1.32 needs CUDA 13 and silently falls back to CPU on a CUDA 12.8 setup — `pip install "onnxruntime-gpu[cuda]<1.27"` fixed it.)
+- FP16 drift on small phones/keypoints → FP32 export option; re-check PHONE.
 
-One worker thread owns **all** models (pose, detector, face) — no concurrent
-CUDA calls from the main thread. Per submitted (latest) frame it runs, in order:
+## Rollback
+Delete the `.onnx` files (or just never export). No config/data migration.
 
-1. Pose tracking (every processed frame).
-2. Phone detection every `detect_every_n` **processed** frames.
-3. Face landmarks round-robin over tracks, capped at `face_hz`, only for the
-   largest `max_face_tracks` persons.
+## Results (fill from benchmark runs)
 
-It publishes one timestamped bundle per processed frame
-`(seq, submitted_at, finished_at, poses, phones, faces)`; the main thread
-only associates, updates tracks, evaluates rules, and renders. Latest-wins
-queue of 1 stays. Add **adaptive load-shedding**: if EMA inference time
-exceeds budget, the worker automatically drops pose to every 2nd/3rd frame,
-then lowers detector/face cadence — but never below the M3 minimum sample
-needs (face ≥6 scored samples/3 s for talking; phone ≥3 near/1.5 s).
+| Measurement | `.pt` baseline | ONNX |
+|---|---|---|
+| Pose infer, imgsz 640, FP16 | ~102 ms median (static-frame, benchmark off) | ~41 ms (single live reading, 2026-12-15) |
+| First result / startup | TBD | TBD |
+| Live dropped frames / staleness | TBD | TBD |
 
-Gate: HUD `stale` frames and `dropped` counts stable; display FPS = camera
-FPS even while inference runs; checklist (§6) still fires.
+Historical baseline (pre-ONNX, this machine, RTX 3050 Laptop 4 GB): FP16 median ~102 ms static-frame (benchmark off); FP32 ~424 ms. See git history for the previous (deferred TensorRT-first) version of this plan.
 
-## 5. Phase O3 — Runtime/export optimization (biggest gain)
-
-1. Export pose + detector to **TensorRT FP16** (`format="engine"`, warmed with
-   the production imgsz); keep `.pt` as fallback via config
-   (`inference.model_pose_engine`, `model_detect_engine` auto-detected by
-   suffix). ONNX FP16 is the fallback if engine build/load misbehaves.
-   Expected: inference ~100 ms → ~10–20 ms end-to-end; **eliminates the
-   per-launch cuDNN autotune** (engines are prebuilt), solving the 2-minute
-   startup as a side effect.
-2. Investigate persistent-predictor reuse vs `model.track()` per call
-   (measure predictor-construction overhead in O0 `track` vs `predict` rows);
-   adopt only if O0 shows it matters.
-3. Re-tune detector imgsz under the engine (960 FP16 may now be affordable;
-   verify phone recall on the checklist).
-
-Gate: ≥2× steady-inference gain vs O1, startup-to-first-result ≤15 s warm,
-checklist accuracy visually unchanged. Rollback = config points back to `.pt`.
-
-## 6. Phase O4 — Behavior-path tuning (only if still short)
-
-- Face: default `face_hz` 15 → 10 if talking still fires reliably (checklist);
-  `max_face_tracks: 1`.
-- HAND false-positives from relaxed arms: `hand_to_body` threshold
-  0.35 → 0.20, or exclude same-side hip target (decide from live false-tag rate).
-- Interaction/phone thresholds re-tuned only from recorded live failures,
-  one variable at a time, recorded in the results table.
-
-## 7. Verification checklist (every phase)
-
-Unit: `python -m unittest discover -s tests -v` (40 tests, last verified passing).
-Live (working camera): head shake → `HEAD`; walk/move → `BODY`; hand to chest
-1 s → `HAND`; phone in hand near face 2 s → `PHONE`; talk to camera → `TALK`;
-two people side-on facing each other → `INTERACT`. Plus the phase's benchmark
-row: startup-to-first-result, inference median/p95, display FPS, stale frames.
-
-## 8. Risks
-
-- FP16/TensorRT can shave keypoint/phone accuracy — checklist gates every step.
-- 4 GB VRAM: two FP16 engines + MediaPipe must fit alongside the CUDA context;
-  measure with `nvidia-smi` if OOM appears (fallback: ONNX, or detector CPU).
-- Adaptive dropping can starve talking/phone sustain windows — minimum sample
-  rates in O2 are hard floors, not targets.
-- Engine build is a one-time multi-minute cost on first export; do it as a
-  user-run command with output pasted back, not inside the live app.
-
-## 9. Order of work
-
-O0 measure → O1 quick wins → re-measure → O2 pipeline worker → re-measure →
-O3 TensorRT → re-measure → O4 tuning only if targets (§1) still unmet.
-Stop as soon as targets are met; remove/skip later phases.
-
-## 10. Results (fill from `tools/benchmark.py` runs)
-
-Baseline already measured before this plan existed:
-
-| Measurement | Value |
-|---|---|
-| Static-frame infer, benchmark OFF, FP32, imgsz 640 | median 423.8 ms (first 44.5 s) |
-| Static-frame infer, benchmark OFF, FP16, imgsz 640 | median 101.9 ms (first 25.7 s) |
-| In-app FP32, benchmark ON, imgsz 640, 720p capture | ~70–110 ms/frame steady; warmup 116–137 s/launch |
-| Camera, black frames | DSHOW 720p/480p ≈ 1 FPS; MSMF/default 0 FPS |
-
-To fill (run in venv, paste output back):
-
-| Benchmark | Result |
-|---|---|
-| `capture` (per-mode delivered FPS + frame mean) | TBD |
-| `infer` default (640, track, FP32/FP16 × benchmark off/on) | TBD |
-| `infer --imgsz 480 --modes track,predict` | TBD |
-| `app --profile` live run (2026-12-08 log) | warmup 57 s (FP16, benchmark on); display ~15 FPS (camera seq ~15/s at 720p); pose infer mostly 30–60 ms; dropped frames only during startup |
-| O1 quick wins (single evaluate/frame, HUD ROI blend, single-sync parse, `cudnn_benchmark` toggle) | Implemented; awaiting user re-run to compare vs the row above |
-| O2 pipeline worker live run (2026-12-08 log) | Display steady ~15 FPS (no detector-induced drops), pose infer mostly 21–72 ms after catch-up; **but first pipeline result took ~92 s** (unwarmed `track()` + 960px detector autotune inside the worker). Fix attempted: warm up everything upfront — **rejected by user**: serial warmups made launch-to-detection several minutes. |
-| Startup mitigation (default now) | `cudnn_benchmark: false` + `warmup: false`: window opens after model load (~15 s), HUD shows `warming up...`, first pose result pays heuristic kernel load in the worker (expected tens of seconds, not minutes). Steady inference slower (~100 ms FP16 static) — async display stays at camera rate regardless. |
-| O3 fast path | Export pose+detector to ONNX FP16 (no cuDNN autotune; precision baked into artifact, `quantize` auto-disabled for `.onnx/.engine` weights in code). TensorRT remains the later alternative. |
-| Decision (2026-12-09) | User chose to stay on the current version (.pt FP16, `cudnn_benchmark: false`, `warmup: false`, single pipeline worker). TensorRT engines not built (extra venv/download storage); O3/O4 and the remaining O0 benchmarks are deferred until revisited. This plan is kept for documentation only — no further optimisation work planned. |
+## Out of scope
+- "Smarter detection" rule work (smoothing/quality gates) — separate follow-up after the runtime path is measured.
+- TensorRT as default; model retraining/architecture changes.

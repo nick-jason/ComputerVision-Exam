@@ -21,8 +21,10 @@ inference:                     # (M1)
   quantize: 16                 # FP16 on CUDA (auto-disabled on CPU; 32/null = FP32)
   async: true                  # inference on worker thread, latest-wins (queue=1)
   cudnn_benchmark: false       # false: fast startup, slower steady; true: ~1min autotune, faster steady
-  # model_pose: models/yolo26n-pose.onnx   # after exporting (see OPTIMIZATION_PLAN.md O3)
-  # model_detect: models/yolo26n.onnx
+  # Optimized artifacts are auto-detected next to the .pt files at the configured
+  # imgsz, in this order: TensorRT <stem>-<imgsz>.engine (CUDA, tools/export_engines.py),
+  # then ONNX <stem>-<imgsz>-fp16.onnx / -fp32.onnx (portable, tools/export_onnx.py).
+  # No files present = .pt as below. See OPTIMIZATION_PLAN.md.
   detect_imgsz: 960            # (M3) phone detector size (phones are small)
   detect_every_n: 2            # (M3) phone detector cadence on GPU
   face_hz: 15                  # (M3) face-landmark cadence
