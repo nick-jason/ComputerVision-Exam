@@ -59,7 +59,14 @@ export function JobDetail({
         </span>
       </div>
       {active(job) && (
-        <div className="progress">
+        <div
+          className="progress"
+          role="progressbar"
+          aria-label="Analysis progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={job.progress}
+        >
           <div className="progress-fill" style={{ width: `${job.progress}%` }} />
         </div>
       )}

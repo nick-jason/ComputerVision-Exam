@@ -103,9 +103,9 @@ export default function Analysis() {
         <label className="upload-btn">
           Pilih video
           <input
+            className="visually-hidden"
             type="file"
             accept="video/*,.mp4,.webm,.mov,.mkv,.avi"
-            hidden
             disabled={uploading}
             onChange={(e) => {
               void handleUpload(e.target.files?.[0]);
@@ -115,7 +115,14 @@ export default function Analysis() {
         </label>
         {uploading && (
           <>
-            <div className="progress">
+            <div
+              className="progress"
+              role="progressbar"
+              aria-label="Upload progress"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={pct}
+            >
               <div className="progress-fill" style={{ width: `${pct}%` }} />
             </div>
             <p className="muted small">Mengunggah… {pct}%</p>

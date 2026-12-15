@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
-import { clearEvents, deleteEvent, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin, streamFileUrl, streamUrl } from "./api";
-import { clearCanvas, drawResult } from "./overlay";
+import { clearEvents, deleteEvent, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin, streamFileUrl } from "./api";
 import { behaviorLabel } from "./lib/behaviors";
 import Analysis from "./pages/Analysis";
 import Results from "./pages/Results";
-import type { EventRow, FrameResult, User } from "./types";
+import { Modal } from "./components/Modal";
+import { useLiveSession } from "./hooks/useLiveSession";
+import type { EventRow, User } from "./types";
 
-const CAPTURE_WIDTH = 640;
-const CAPTURE_INTERVAL_MS = 100; // ~10 fps uploads; server inference is the bottleneck
 const LOG_PAGE_SIZE = 25;
 const SIDEBAR_EVENTS = 8;
 
@@ -32,15 +31,8 @@ export default function App() {
   const [loggingIn, setLoggingIn] = useState(false);
   const [quickEnabled, setQuickEnabled] = useState<boolean | null>(null);
 
-  const [streaming, setStreaming] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
-  const [latest, setLatest] = useState<FrameResult | null>(null);
-  const [mirror, setMirror] = useState(false);
-  const [beepOn, setBeepOn] = useState(true);
   const [events, setEvents] = useState<EventRow[]>([]);
   const [eventsMsg, setEventsMsg] = useState<string | null>(null);
-  const [cameraOn, setCameraOn] = useState(false);
-  const [alertLog, setAlertLog] = useState<{ time: string; text: string }[]>([]);
   const [page, setPage] = useState<Page>(pageFromHash);
   const [allEvents, setAllEvents] = useState<EventRow[]>([]);
   const [logSearch, setLogSearch] = useState("");
@@ -48,14 +40,26 @@ export default function App() {
   const [logPage, setLogPage] = useState(1);
   const [viewer, setViewer] = useState<{ kind: "image" | "video"; url: string; title: string } | null>(null);
 
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const wsRef = useRef<WebSocket | null>(null);
-  const timerRef = useRef<number | undefined>(undefined);
-  const audioRef = useRef<AudioContext | null>(null);
-  const mirrorRef = useRef(false);
-  const beepRef = useRef(true);
+  const {
+    streaming,
+    status,
+    latest,
+    mirror,
+    beepOn,
+    cameraOn,
+    alertLog,
+    videoRef,
+    canvasRef,
+    handleMirrorChange,
+    handleBeepChange,
+    startAnalysis,
+    stopAnalysis,
+    handleStopCamera,
+    clearAlertLog,
+    reset,
+  } = useLiveSession(user, () => {
+    if (user?.role === "owner") void loadEvents().catch(() => undefined);
+  });
 
   useEffect(() => {
     let cancelled = false;
@@ -76,9 +80,6 @@ export default function App() {
       });
     return () => {
       cancelled = true;
-      window.clearInterval(timerRef.current);
-      wsRef.current?.close();
-      streamRef.current?.getTracks().forEach((track) => track.stop());
     };
   }, []);
 
@@ -124,15 +125,6 @@ export default function App() {
       }
     }
   }
-
-  useEffect(() => {
-    if (!viewer) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setViewer(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [viewer]);
 
   function openSnapshot(row: EventRow): void {
     const url = fileUrl(row.snapshot_url);
@@ -220,191 +212,8 @@ export default function App() {
     }
   }
 
-  function handleMirrorChange(next: boolean): void {
-    setMirror(next);
-    mirrorRef.current = next;
-  }
-
-  function handleBeepChange(next: boolean): void {
-    setBeepOn(next);
-    beepRef.current = next;
-  }
-
-  function addLog(text: string): void {
-    setAlertLog((prev) =>
-      [...prev, { time: new Date().toLocaleTimeString(), text }].slice(-30),
-    );
-  }
-
-  function beep(): void {
-    if (!beepRef.current) return;
-    try {
-      if (!audioRef.current) {
-        const Ctor = window.AudioContext;
-        if (!Ctor) return;
-        audioRef.current = new Ctor();
-      }
-      const ctx = audioRef.current;
-      void ctx.resume();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.frequency.value = 880;
-      gain.gain.setValueAtTime(0.12, ctx.currentTime);
-      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      osc.stop(ctx.currentTime + 0.2);
-    } catch {
-      // Audio is best-effort only.
-    }
-  }
-
-  function captureFrame(): void {
-    const video = videoRef.current;
-    const ws = wsRef.current;
-    if (!video || !ws || ws.readyState !== WebSocket.OPEN) return;
-    if (video.videoWidth === 0) return;
-    // Latest-wins: drop frames while the socket is backed up.
-    if (ws.bufferedAmount > 300_000) return;
-
-    const width = Math.min(CAPTURE_WIDTH, video.videoWidth);
-    const height = Math.round((width * video.videoHeight) / video.videoWidth);
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    if (mirrorRef.current) {
-      ctx.translate(width, 0);
-      ctx.scale(-1, 1);
-    }
-    ctx.drawImage(video, 0, 0, width, height);
-    canvas.toBlob(
-      (blob) => {
-        if (blob && wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(blob);
-        }
-      },
-      "image/jpeg",
-      0.72,
-    );
-  }
-
-  function handleMessage(event: MessageEvent): void {
-    let data: FrameResult;
-    try {
-      data = JSON.parse(String(event.data)) as FrameResult;
-    } catch {
-      return;
-    }
-    if (data.type === "status") {
-      setStatus(
-        data.status === "loading_models"
-          ? "Loading models on the server… first frames can take a while."
-          : "Live — analysis running.",
-      );
-      return;
-    }
-    if (data.type === "error") {
-      if (data.error === "session_busy") {
-        setStatus("Another analysis session is already active. Try again later.");
-      } else if (data.error === "session_expired") {
-        setStatus("Session ended (showcase time limit). Start again to continue.");
-      }
-      return; // transient errors (bad_frame etc.) are ignored
-    }
-    if (data.type === "result") {
-      setLatest(data);
-      const canvas = canvasRef.current;
-      const ctx = canvas?.getContext("2d");
-      if (canvas && ctx && data.width && data.height) {
-        if (canvas.width !== data.width || canvas.height !== data.height) {
-          canvas.width = data.width;
-          canvas.height = data.height;
-        }
-        drawResult(ctx, data);
-      }
-      if (data.alerts && data.alerts.length > 0) {
-        beep();
-        for (const alert of data.alerts) {
-          addLog(`${behaviorLabel(alert.behavior)} · #${alert.track_id}`);
-        }
-      }
-    }
-  }
-
-  async function startAnalysis(): Promise<void> {
-    const video = videoRef.current;
-    if (!video) return;
-    setStatus(null);
-    try {
-      if (!streamRef.current) {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
-          audio: false,
-        });
-        streamRef.current = stream;
-        video.srcObject = stream;
-        await video.play();
-        setCameraOn(true);
-      }
-    } catch {
-      setStatus("Camera access failed — check browser permission and that no other app is using the camera.");
-      return;
-    }
-
-    const ws = new WebSocket(streamUrl());
-    wsRef.current = ws;
-    ws.onopen = () => {
-      setStreaming(true);
-      setCameraOn(true);
-      addLog("Analysis started");
-      setStatus("Connected — loading models on the server…");
-      window.clearInterval(timerRef.current);
-      timerRef.current = window.setInterval(captureFrame, CAPTURE_INTERVAL_MS);
-    };
-    ws.onmessage = handleMessage;
-    ws.onerror = () => setStatus("Connection error — is the server running?");
-    ws.onclose = () => {
-      window.clearInterval(timerRef.current);
-      timerRef.current = undefined;
-      setStreaming(false);
-      if (user?.role === "owner") {
-        void loadEvents().catch(() => undefined);
-      }
-    };
-  }
-
-  function stopAnalysis(): void {
-    window.clearInterval(timerRef.current);
-    timerRef.current = undefined;
-    wsRef.current?.close();
-    wsRef.current = null;
-    setStreaming(false);
-    setStatus("Analysis stopped.");
-    clearCanvas(canvasRef.current);
-  }
-
-  function stopCamera(): void {
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
-    setCameraOn(false);
-    if (videoRef.current) videoRef.current.srcObject = null;
-  }
-
-  function handleStopCamera(): void {
-    if (streaming) stopAnalysis();
-    stopCamera();
-    clearCanvas(canvasRef.current);
-    setStatus("Camera stopped. Click Start analysis to use the camera again.");
-    addLog("Camera stopped");
-  }
-
   async function handleLogout(): Promise<void> {
-    stopAnalysis();
-    stopCamera();
-    setLatest(null);
+    reset();
     await logout();
     setUser(null);
   }
@@ -481,7 +290,7 @@ export default function App() {
               required
             />
           </label>
-          {loginError && <p className="error">{loginError}</p>}
+          {loginError && <p className="error" role="alert">{loginError}</p>}
           <button type="submit" disabled={loggingIn}>
             {loggingIn ? "Signing in…" : "Sign in"}
           </button>
@@ -537,7 +346,14 @@ export default function App() {
 
       <div className="layout" style={{ display: view === "live" ? "grid" : "none" }}>
         <div className="main-col">
-          <section className="stage">
+          <section
+            className="stage"
+            style={
+              latest && latest.width && latest.height
+                ? { aspectRatio: latest.width / latest.height }
+                : undefined
+            }
+          >
             <video
               ref={videoRef}
               muted
@@ -621,7 +437,7 @@ export default function App() {
               <div className="events-head">
                 <div>
                   <h2>
-                    Recent events <span className="live-dot" title="Auto-updates every 3 seconds">●</span>
+                    Recent events <span className="live-dot" aria-hidden="true" title="Auto-updates every 3 seconds">●</span>
                   </h2>
                   <span className="log-subtitle">Updates automatically</span>
                 </div>
@@ -669,7 +485,7 @@ export default function App() {
                   type="button"
                   className="secondary-btn"
                   disabled={alertLog.length === 0}
-                  onClick={() => setAlertLog([])}
+                  onClick={clearAlertLog}
                 >
                   Clear
                 </button>
@@ -677,7 +493,7 @@ export default function App() {
               {alertLog.length === 0 ? (
                 <p className="muted">No alerts yet this session. Start analysis and trigger a behavior.</p>
               ) : (
-                <ul className="events-list">
+                <ul className="events-list" aria-live="polite">
                   {alertLog.map((entry, index) => (
                     <li key={`${entry.time}-${index}`}>
                       <span>
@@ -702,7 +518,7 @@ export default function App() {
           <div className="events-head">
             <div>
               <h2>
-                Event log <span className="live-dot" title="Auto-updates every 3 seconds">●</span>
+                Event log <span className="live-dot" aria-hidden="true" title="Auto-updates every 3 seconds">●</span>
               </h2>
               <span className="log-subtitle">
                 {filteredEvents.length} of {allEvents.length} saved events · updates automatically
@@ -844,31 +660,18 @@ export default function App() {
         <Results />
       </div>
       {viewer && (
-        <div
-          className="viewer-backdrop"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) setViewer(null);
-          }}
-        >
-          <div className="viewer-card" role="dialog" aria-modal="true" aria-label={viewer.title}>
-            <div className="viewer-head">
-              <strong>{viewer.title}</strong>
-              <span className="events-actions">
-                <a className="link-btn" href={viewer.url.replace("?stream=1", "")} download>
-                  Download original
-                </a>
-                <button type="button" onClick={() => setViewer(null)}>
-                  Close
-                </button>
-              </span>
-            </div>
-            {viewer.kind === "image" ? (
-              <img src={viewer.url} alt={viewer.title} />
-            ) : (
-              <video src={viewer.url} controls autoPlay />
-            )}
+        <Modal title={viewer.title} onClose={() => setViewer(null)}>
+          <div className="events-actions viewer-actions">
+            <a className="link-btn" href={viewer.url.replace("?stream=1", "")} download>
+              Download original
+            </a>
           </div>
-        </div>
+          {viewer.kind === "image" ? (
+            <img src={viewer.url} alt={viewer.title} />
+          ) : (
+            <video src={viewer.url} controls autoPlay />
+          )}
+        </Modal>
       )}
     </div>
   );
