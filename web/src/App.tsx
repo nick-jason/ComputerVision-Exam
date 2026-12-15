@@ -4,8 +4,10 @@ import { clearEvents, deleteEvent, fetchEvents, fetchQuickLoginEnabled, fileUrl,
 import { behaviorLabel } from "./lib/behaviors";
 import Analysis from "./pages/Analysis";
 import Results from "./pages/Results";
-import { Modal } from "./components/Modal";
+import { ConfirmDialog, Modal } from "./components/Modal";
+import { ThemeToggle } from "./components/ThemeToggle";
 import { useLiveSession } from "./hooks/useLiveSession";
+import { useTheme } from "./lib/theme";
 import type { EventRow, User } from "./types";
 
 const LOG_PAGE_SIZE = 25;
@@ -22,7 +24,66 @@ const pageFromHash = (): Page =>
         ? "results"
         : "live";
 
+function Brand() {
+  return (
+    <div className="brand">
+      <span className="brand-mark" aria-hidden="true" />
+      <span className="brand-text">
+        <span className="brand-name">LiveComputerVision</span>
+        <span className="brand-sub">Vision console</span>
+      </span>
+    </div>
+  );
+}
+
+function NavIcon({ kind }: { kind: Page }) {
+  const common = {
+    viewBox: "0 0 24 24",
+    width: 20,
+    height: 20,
+    fill: "none",
+    stroke: "currentColor",
+    strokeWidth: 1.8,
+    strokeLinecap: "round" as const,
+    strokeLinejoin: "round" as const,
+    "aria-hidden": true,
+  };
+  if (kind === "live") {
+    return (
+      <svg {...common}>
+        <rect x="3" y="7" width="12" height="10" rx="2" />
+        <path d="M15 10.5l6-3v9l-6-3" />
+      </svg>
+    );
+  }
+  if (kind === "analysis") {
+    return (
+      <svg {...common}>
+        <path d="M12 15V4m0 0L8 8m4-4l4 4" />
+        <path d="M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" />
+      </svg>
+    );
+  }
+  if (kind === "results") {
+    return (
+      <svg {...common}>
+        <path d="M5 20v-6M11 20V6M17 20v-9" />
+        <path d="M3 20h18" />
+      </svg>
+    );
+  }
+  return (
+    <svg {...common}>
+      <path d="M9 6h12M9 12h12M9 18h12" />
+      <circle cx="4" cy="6" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="4" cy="12" r="1.3" fill="currentColor" stroke="none" />
+      <circle cx="4" cy="18" r="1.3" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export default function App() {
+  const [theme, toggleTheme] = useTheme();
   const [user, setUser] = useState<User | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [username, setUsername] = useState("");
@@ -36,8 +97,11 @@ export default function App() {
   const [page, setPage] = useState<Page>(pageFromHash);
   const [allEvents, setAllEvents] = useState<EventRow[]>([]);
   const [logSearch, setLogSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [behaviorFilter, setBehaviorFilter] = useState("all");
   const [logPage, setLogPage] = useState(1);
+  const [deleteTarget, setDeleteTarget] = useState<EventRow | null>(null);
+  const [clearLogOpen, setClearLogOpen] = useState(false);
   const [viewer, setViewer] = useState<{ kind: "image" | "video"; url: string; title: string } | null>(null);
 
   const {
@@ -115,6 +179,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, page]);
 
+  // Debounce the log search so typing does not refilter on every keystroke.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(logSearch), 250);
+    return () => window.clearTimeout(timer);
+  }, [logSearch]);
+
   async function loadEvents(silent = false): Promise<void> {
     try {
       setEvents(await fetchEvents(30));
@@ -151,11 +221,7 @@ export default function App() {
     }
   }
 
-  async function handleClearOwnerLog(): Promise<void> {
-    const typed = window.prompt(
-      "Permanently delete ALL event logs? This deletes the database rows, cloud storage copies, and the local snapshot/clip files. This cannot be undone. Type DELETE to confirm:",
-    );
-    if (typed !== "DELETE") return;
+  async function doClearOwnerLog(): Promise<void> {
     try {
       await clearEvents();
       setEvents([]);
@@ -166,15 +232,8 @@ export default function App() {
     }
   }
 
-  async function handleDeleteOne(row: EventRow): Promise<void> {
+  async function doDeleteOne(row: EventRow): Promise<void> {
     if (!row.id) return;
-    if (
-      !window.confirm(
-        `Permanently delete this ${row.behavior} log (track #${row.track_id})? Its snapshot/clip files will also be deleted. This cannot be undone.`,
-      )
-    ) {
-      return;
-    }
     try {
       await deleteEvent(row.id);
       setEvents((prev) => prev.filter((e) => e.id !== row.id));
@@ -225,14 +284,14 @@ export default function App() {
     [allEvents],
   );
   const filteredEvents = useMemo(() => {
-    const needle = logSearch.trim().toLowerCase();
+    const needle = debouncedSearch.trim().toLowerCase();
     return allEvents.filter((row) => {
       if (behaviorFilter !== "all" && row.behavior !== behaviorFilter) return false;
       if (!needle) return true;
       const haystack = `${row.timestamp} ${row.behavior} #${row.track_id}`.toLowerCase();
       return haystack.includes(needle);
     });
-  }, [allEvents, logSearch, behaviorFilter]);
+  }, [allEvents, debouncedSearch, behaviorFilter]);
   const logPageCount = Math.max(1, Math.ceil(filteredEvents.length / LOG_PAGE_SIZE));
   const currentLogPage = Math.min(logPage, logPageCount); // deletes can shrink the list under us
   const visibleEvents = filteredEvents.slice(
@@ -241,60 +300,80 @@ export default function App() {
   );
 
   if (!authChecked) {
-    return <div className="page"><p>Loading…</p></div>;
+    return (
+      <div className="page loading-state">
+        <p>Loading…</p>
+      </div>
+    );
   }
 
   if (!user) {
     return (
-      <div className="page">
-        <form className="login-card" onSubmit={handleLogin}>
-          <h1>LiveComputerVision</h1>
-          <p className="muted">Sign in to start live pose/behavior analysis.</p>
-          {quickEnabled && (
-            <>
-              <div className="quick-login">
-                <button type="button" disabled={loggingIn} onClick={() => void handleQuickLogin("owner")}>
-                  Login as owner
-                </button>
-                <button
-                  type="button"
-                  className="showcase-btn"
-                  disabled={loggingIn}
-                  onClick={() => void handleQuickLogin("showcase")}
-                >
-                  Login as showcase
-                </button>
-              </div>
-              <p className="muted divider">or sign in with password</p>
-            </>
-          )}
-          {quickEnabled === false && (
-            <p className="muted small">One-click login is off on the server (LCV_ALLOW_QUICK_LOGIN).</p>
-          )}
-          <label>
-            Username
-            <input
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              autoComplete="username"
-              required
-            />
-          </label>
-          <label>
-            Password
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-              required
-            />
-          </label>
-          {loginError && <p className="error" role="alert">{loginError}</p>}
-          <button type="submit" disabled={loggingIn}>
-            {loggingIn ? "Signing in…" : "Sign in"}
-          </button>
-        </form>
+      <div className="login-shell">
+        <aside className="login-brand">
+          <Brand />
+          <h2>See what your camera sees.</h2>
+          <p>Live pose and behavior analysis, video processing, and a searchable event log — in one console.</p>
+          <ul className="login-features">
+            <li><span className="dot" aria-hidden="true" />Live webcam analysis with pose overlay</li>
+            <li><span className="dot" aria-hidden="true" />Upload videos for annotated replay</li>
+            <li><span className="dot" aria-hidden="true" />Saved events with snapshots and clips</li>
+          </ul>
+          <p className="login-brand-foot">Pose · Behavior · Events</p>
+        </aside>
+        <div className="login-main">
+          <div className="login-theme">
+            <ThemeToggle theme={theme} onToggle={toggleTheme} />
+          </div>
+          <form className="login-card" onSubmit={handleLogin}>
+            <h1>Sign in</h1>
+            <p className="muted">Sign in to start live pose and behavior analysis.</p>
+            {quickEnabled && (
+              <>
+                <div className="quick-login">
+                  <button type="button" disabled={loggingIn} onClick={() => void handleQuickLogin("owner")}>
+                    Continue as owner
+                  </button>
+                  <button
+                    type="button"
+                    className="showcase-btn"
+                    disabled={loggingIn}
+                    onClick={() => void handleQuickLogin("showcase")}
+                  >
+                    Continue as showcase
+                  </button>
+                </div>
+                <p className="muted divider">or sign in with password</p>
+              </>
+            )}
+            {quickEnabled === false && (
+              <p className="muted small">One-click login is off on the server (LCV_ALLOW_QUICK_LOGIN).</p>
+            )}
+            <label>
+              Username
+              <input
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                autoComplete="username"
+                required
+              />
+            </label>
+            <label>
+              Password
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                required
+              />
+            </label>
+            {loginError && <p className="error" role="alert">{loginError}</p>}
+            <button type="submit" disabled={loggingIn}>
+              {loggingIn ? "Signing in…" : "Sign in"}
+            </button>
+          </form>
+        </div>
       </div>
     );
   }
@@ -309,35 +388,46 @@ export default function App() {
   const liveStateLabel = { live: "Live", connecting: "Connecting…", ready: "Camera on", idle: "Idle" }[liveState];
 
   return (
-    <div className="page">
-      <header className="topbar">
-        <h1>LiveComputerVision</h1>
-        <nav className="navbar" aria-label="Pages">
+    <div className="app-shell">
+      <aside className="sidebar">
+        <Brand />
+        <nav className="sidebar-nav" aria-label="Pages">
           <a href="#/live" className={view === "live" ? "nav-btn active" : "nav-btn"} aria-current={view === "live" ? "page" : undefined}>
+            <span className="nav-icon"><NavIcon kind="live" /></span>
             Live
           </a>
           <a href="#/analysis" className={view === "analysis" ? "nav-btn active" : "nav-btn"} aria-current={view === "analysis" ? "page" : undefined}>
+            <span className="nav-icon"><NavIcon kind="analysis" /></span>
             Video Analysis
           </a>
           <a href="#/results" className={view === "results" ? "nav-btn active" : "nav-btn"} aria-current={view === "results" ? "page" : undefined}>
+            <span className="nav-icon"><NavIcon kind="results" /></span>
             Analysis Results
           </a>
           {isOwner && (
             <a href="#/logs" className={view === "logs" ? "nav-btn active" : "nav-btn"} aria-current={view === "logs" ? "page" : undefined}>
-              Event log
+              <span className="nav-icon"><NavIcon kind="logs" /></span>
+              Event Log
             </a>
           )}
         </nav>
-        <div className="user-chip">
-          <span className="muted">
-            {user.username} · {user.role}
-          </span>
+        <div className="sidebar-foot">
+          <ThemeToggle theme={theme} onToggle={toggleTheme} />
+          <div className="user-chip">
+            <span className="avatar" aria-hidden="true">{user.username.charAt(0)}</span>
+            <span className="user-meta">
+              <strong>{user.username}</strong>
+              <span>{user.role}</span>
+            </span>
+          </div>
           <button type="button" className="secondary-btn" onClick={handleLogout}>
             Log out
           </button>
         </div>
-      </header>
+      </aside>
 
+      <div className="content">
+        <div className="content-inner">
       {!isOwner && (
         <p className="banner">
           Showcase demo: live analysis only — nothing is recorded or saved, and the session ends automatically after a few minutes.
@@ -346,6 +436,13 @@ export default function App() {
 
       <div className="layout" style={{ display: view === "live" ? "grid" : "none" }}>
         <div className="main-col">
+          <div className="page-head">
+            <p className="eyebrow">Live monitoring</p>
+            <h2>Live analysis</h2>
+            <p className="page-sub">Camera frames are analyzed on the server in real time. Detected behaviors appear here and in the event log.</p>
+          </div>
+
+          <div className="stage-card">
           <section
             className="stage"
             style={
@@ -368,7 +465,9 @@ export default function App() {
             </div>
             {!cameraOn && (
               <div className="stage-empty">
-                <p>Camera is off</p>
+                <span className="lens" aria-hidden="true" />
+                <h3>Camera is off</h3>
+                <p>Start analysis to see the live pose overlay. Frames stay in your browser until you start.</p>
                 <button type="button" onClick={startAnalysis}>
                   Start analysis
                 </button>
@@ -390,15 +489,16 @@ export default function App() {
               Turn off camera
             </button>
             <span className="controls-spacer" />
-            <label>
+            <label className="toggle-chip">
               <input type="checkbox" checked={mirror} onChange={(e) => handleMirrorChange(e.target.checked)} />
               Mirror view
             </label>
-            <label>
+            <label className="toggle-chip">
               <input type="checkbox" checked={beepOn} onChange={(e) => handleBeepChange(e.target.checked)} />
               Beep on alert
             </label>
           </section>
+          </div>
 
           <p className="status" aria-live="polite">{status}</p>
           {alertsNow.length > 0 && (
@@ -407,22 +507,33 @@ export default function App() {
             </p>
           )}
           {latest && (
-            <div className="stats" title={`Frame ${latest.seq ?? "-"}`}>
-              <span className="stat">
-                <b>{latest.people?.length ?? 0}</b> people
-              </span>
-              <span className="stat">
-                <b>{latest.infer_ms?.toFixed(0) ?? "-"}</b> ms pose
-              </span>
-              <span className="stat">
-                <b>{latest.total_ms?.toFixed(0) ?? "-"}</b> ms total
-              </span>
-              {taggedPeople.map((p, index) => (
-                <span key={`${p.track_id}-${index}`} className="behavior-badge">
-                  #{p.track_id ?? "?"} {p.tags}
-                </span>
-              ))}
-            </div>
+            <>
+              <div className="kpi-grid" title={`Frame ${latest.seq ?? "-"}`}>
+                <div className="kpi">
+                  <span className="kpi-label">People</span>
+                  <span className="kpi-value">{latest.people?.length ?? 0}</span>
+                </div>
+                <div className="kpi">
+                  <span className="kpi-label">Pose inference</span>
+                  <span className="kpi-value">{latest.infer_ms?.toFixed(0) ?? "-"}</span>
+                  <span className="kpi-unit">ms</span>
+                </div>
+                <div className="kpi">
+                  <span className="kpi-label">Total</span>
+                  <span className="kpi-value">{latest.total_ms?.toFixed(0) ?? "-"}</span>
+                  <span className="kpi-unit">ms</span>
+                </div>
+              </div>
+              {taggedPeople.length > 0 && (
+                <div className="stats">
+                  {taggedPeople.map((p, index) => (
+                    <span key={`${p.track_id}-${index}`} className="behavior-badge">
+                      #{p.track_id ?? "?"} {p.tags}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </>
           )}
 
           <p className="muted small">
@@ -528,7 +639,7 @@ export default function App() {
               type="button"
               className="danger-btn"
               disabled={allEvents.length === 0}
-              onClick={() => void handleClearOwnerLog()}
+              onClick={() => setClearLogOpen(true)}
             >
               Delete all…
             </button>
@@ -617,7 +728,7 @@ export default function App() {
                               type="button"
                               className="link-btn delete-btn"
                               title="Permanently delete this log entry and its files"
-                              onClick={() => void handleDeleteOne(row)}
+                              onClick={() => setDeleteTarget(row)}
                             >
                               Delete
                             </button>
@@ -659,6 +770,34 @@ export default function App() {
       <div style={{ display: view === "results" ? "block" : "none" }}>
         <Results />
       </div>
+        </div>
+      </div>
+      {deleteTarget && (
+        <ConfirmDialog
+          title="Delete this event?"
+          message={`Permanently delete this ${behaviorLabel(deleteTarget.behavior)} log (track #${deleteTarget.track_id})? Its snapshot/clip files will also be deleted. This cannot be undone.`}
+          confirmLabel="Delete event"
+          onConfirm={() => {
+            const row = deleteTarget;
+            setDeleteTarget(null);
+            void doDeleteOne(row);
+          }}
+          onClose={() => setDeleteTarget(null)}
+        />
+      )}
+      {clearLogOpen && (
+        <ConfirmDialog
+          title="Delete all event logs?"
+          message="Permanently delete ALL event logs? This deletes the database rows, cloud storage copies, and the local snapshot/clip files. This cannot be undone."
+          confirmLabel="Delete all logs"
+          requireText="DELETE"
+          onConfirm={() => {
+            setClearLogOpen(false);
+            void doClearOwnerLog();
+          }}
+          onClose={() => setClearLogOpen(false)}
+        />
+      )}
       {viewer && (
         <Modal title={viewer.title} onClose={() => setViewer(null)}>
           <div className="events-actions viewer-actions">

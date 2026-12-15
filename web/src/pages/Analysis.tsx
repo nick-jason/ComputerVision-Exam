@@ -49,7 +49,7 @@ export default function Analysis() {
       setSelected(job);
       setJobs(await fetchAnalysisJobs());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Unggahan gagal");
+      setError(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setUploading(false);
     }
@@ -61,7 +61,7 @@ export default function Analysis() {
       if (selected?.id === job.id) setSelected(updated);
       setJobs(await fetchAnalysisJobs());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Tidak dapat membatalkan pekerjaan ini");
+      setError(err instanceof Error ? err.message : "Could not cancel this job");
     }
   }
 
@@ -71,7 +71,7 @@ export default function Analysis() {
       if (selected?.id === job.id) setSelected(null);
       setJobs(await fetchAnalysisJobs());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Tidak dapat menghapus analisis ini");
+      setError(err instanceof Error ? err.message : "Could not delete this analysis");
     }
   }
 
@@ -79,9 +79,9 @@ export default function Analysis() {
     <section className="events-panel logs-page">
       <div className="events-head">
         <div>
-          <h2>Analisis Video</h2>
+          <h2>Video Analysis</h2>
           <span className="log-subtitle">
-            Unggah rekaman — diproses di server, video beranotasi disimpan untuk ditonton ulang, hasil masuk ke log
+            Upload a recording — it is processed on the server, the annotated video is saved for replay, and results go to the log
           </span>
         </div>
       </div>
@@ -99,9 +99,9 @@ export default function Analysis() {
           void handleUpload(e.dataTransfer.files?.[0]);
         }}
       >
-        <p>Seret dan letakkan video (MP4/WebM/MOV, maks. 500 MB / 10 menit)</p>
+        <p>Drag and drop a video (MP4/WebM/MOV, max 500 MB / 10 minutes)</p>
         <label className="upload-btn">
-          Pilih video
+          Choose video
           <input
             className="visually-hidden"
             type="file"
@@ -125,7 +125,7 @@ export default function Analysis() {
             >
               <div className="progress-fill" style={{ width: `${pct}%` }} />
             </div>
-            <p className="muted small">Mengunggah… {pct}%</p>
+            <p className="muted small">Uploading… {pct}%</p>
           </>
         )}
       </div>
@@ -134,9 +134,9 @@ export default function Analysis() {
         <JobDetail job={selected} onCancel={setCancelTarget} onDelete={setDeleteTarget} />
       )}
 
-      <h3 className="jobs-title">Pekerjaan analisis Anda</h3>
+      <h3 className="jobs-title">Your analysis jobs</h3>
       {jobs.length === 0 ? (
-        <p className="muted">Belum ada pekerjaan analisis. Unggah video di atas untuk menganalisisnya.</p>
+        <p className="muted">No analysis jobs yet. Upload a video above to analyze it.</p>
       ) : (
         <ul className="events-list">
           {jobs.map((job) => (
@@ -155,7 +155,7 @@ export default function Analysis() {
                     className="link-btn delete-btn"
                     onClick={() => setCancelTarget(job)}
                   >
-                    Batalkan
+                    Cancel
                   </button>
                 )}
                 <button
@@ -164,10 +164,10 @@ export default function Analysis() {
                   onClick={() => {
                     fetchAnalysisJob(job.id)
                       .then(setSelected)
-                      .catch(() => setError("Tidak dapat memuat pekerjaan ini"));
+                      .catch(() => setError("Could not load this job"));
                   }}
                 >
-                  Lihat
+                  View
                 </button>
               </span>
             </li>
@@ -177,9 +177,9 @@ export default function Analysis() {
 
       {cancelTarget && (
         <ConfirmDialog
-          title="Batalkan analisis?"
-          message={`Proses ${cancelTarget.filename} akan berhenti dan hasil parsial dibuang.`}
-          confirmLabel="Batalkan analisis"
+          title="Cancel this analysis?"
+          message={`Processing of ${cancelTarget.filename} will stop and any partial results will be discarded.`}
+          confirmLabel="Cancel analysis"
           onConfirm={() => {
             const job = cancelTarget;
             setCancelTarget(null);
@@ -190,9 +190,9 @@ export default function Analysis() {
       )}
       {deleteTarget && (
         <ConfirmDialog
-          title="Hapus analisis ini?"
-          message={`${deleteTarget.filename}: hasil, kejadian di riwayat, dan video beranotasi akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.`}
-          confirmLabel="Hapus permanen"
+          title="Delete this analysis?"
+          message={`${deleteTarget.filename}: results, history events, and the annotated video will be permanently deleted. This cannot be undone.`}
+          confirmLabel="Delete permanently"
           onConfirm={() => {
             const job = deleteTarget;
             setDeleteTarget(null);
