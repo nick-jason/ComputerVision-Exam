@@ -3,12 +3,12 @@ import { analysisVideoUrl } from "../api";
 import { behaviorLabel } from "../lib/behaviors";
 import type { AnalysisJob } from "../types";
 
-export const STATUS_ID: Record<string, string> = {
-  queued: "Antri",
-  processing: "Diproses",
-  done: "Selesai",
-  failed: "Gagal",
-  cancelled: "Dibatalkan",
+export const STATUS_LABEL: Record<string, string> = {
+  queued: "Queued",
+  processing: "Processing",
+  done: "Done",
+  failed: "Failed",
+  cancelled: "Cancelled",
 };
 
 export function active(job: AnalysisJob): boolean {
@@ -20,7 +20,7 @@ export function when(iso?: string | null): string {
 }
 
 export function StatusBadge({ status }: { status: string }) {
-  return <span className={`status-badge status-${status}`}>{STATUS_ID[status] ?? status}</span>;
+  return <span className={`status-badge status-${status}`}>{STATUS_LABEL[status] ?? status}</span>;
 }
 
 export function JobDetail({
@@ -40,26 +40,33 @@ export function JobDetail({
           <span className="log-subtitle">
             {when(job.created_at)}
             {job.summary
-              ? ` · ${job.summary.frames_processed} frame · ${job.summary.duration_s.toFixed(1)} dtk dianalisis`
-              : ` · progres ${job.progress}%`}
+              ? ` · ${job.summary.frames_processed} frame · ${job.summary.duration_s.toFixed(1)} s analyzed`
+              : ` · progress ${job.progress}%`}
           </span>
         </div>
         <span className="events-actions">
           <StatusBadge status={job.status} />
           {active(job) && onCancel && (
             <button type="button" className="danger-btn" onClick={() => onCancel(job)}>
-              Batalkan
+              Cancel
             </button>
           )}
           {!active(job) && onDelete && (
             <button type="button" className="danger-btn" onClick={() => onDelete(job)}>
-              Hapus
+              Delete
             </button>
           )}
         </span>
       </div>
       {active(job) && (
-        <div className="progress">
+        <div
+          className="progress"
+          role="progressbar"
+          aria-label="Analysis progress"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={job.progress}
+        >
           <div className="progress-fill" style={{ width: `${job.progress}%` }} />
         </div>
       )}
@@ -67,18 +74,18 @@ export function JobDetail({
         <video className="job-video" src={analysisVideoUrl(job.id)} controls preload="metadata" />
       )}
       {job.status === "done" && !job.output_storage_path && (
-        <p className="muted small">Video output beranotasi tidak tersedia untuk pekerjaan ini.</p>
+        <p className="muted small">No annotated output video is available for this job.</p>
       )}
       {job.error && <p className="error">{job.error}</p>}
       {job.summary && (
         <div className="summary-chips">
           {Object.entries(job.summary.by_behavior).map(([behavior, agg]) => (
             <span key={behavior} className="behavior-badge">
-              {behaviorLabel(behavior)} × {agg.count} · {agg.duration_s.toFixed(1)} dtk
+              {behaviorLabel(behavior)} × {agg.count} · {agg.duration_s.toFixed(1)}s
             </span>
           ))}
           {Object.keys(job.summary.by_behavior).length === 0 && (
-            <span className="muted">Tidak ada perilaku terdeteksi dalam rekaman ini.</span>
+            <span className="muted">No behaviors detected in this recording.</span>
           )}
         </div>
       )}

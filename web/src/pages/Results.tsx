@@ -6,8 +6,14 @@ import {
   fetchAnalysisJobs,
 } from "../api";
 import { ConfirmDialog } from "../components/Modal";
-import { JobDetail, STATUS_ID, StatusBadge, active, when } from "../components/JobDetail";
+import { JobDetail, STATUS_LABEL, StatusBadge, active, when } from "../components/JobDetail";
 import type { AnalysisJob } from "../types";
+
+// Deep link from the Analysis page: #/results/<job-id> opens that job expanded.
+function jobIdFromHash(): string | null {
+  const match = window.location.hash.match(/^#\/results\/(.+)$/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
 
 export default function Results() {
   const [jobs, setJobs] = useState<AnalysisJob[]>([]);
@@ -15,6 +21,7 @@ export default function Results() {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [selected, setSelected] = useState<AnalysisJob | null>(null);
+  const [scrollToId, setScrollToId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<AnalysisJob | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<null | { kind: "one"; job: AnalysisJob } | { kind: "many" }>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -31,7 +38,7 @@ export default function Results() {
           setJobs(j);
           setLoaded(true);
         })
-        .catch(() => setError("Tidak dapat memuat analisis"));
+        .catch(() => setError("Could not load analyses"));
       if (selectedId && selectedActive) {
         fetchAnalysisJob(selectedId)
           .then(setSelected)
@@ -42,6 +49,32 @@ export default function Results() {
     const timer = window.setInterval(tick, 3000);
     return () => window.clearInterval(timer);
   }, [selectedId, selectedActive]);
+
+  // Open the job named in the hash (#/results/<id>, linked from Analysis > View).
+  useEffect(() => {
+    const openFromHash = () => {
+      const id = jobIdFromHash();
+      if (!id) return;
+      setSearch("");
+      setStatus("all");
+      fetchAnalysisJob(id)
+        .then((job) => {
+          setSelected(job);
+          setScrollToId(job.id);
+        })
+        .catch(() => setError("Could not load this job"));
+    };
+    openFromHash();
+    window.addEventListener("hashchange", openFromHash);
+    return () => window.removeEventListener("hashchange", openFromHash);
+  }, []);
+
+  useEffect(() => {
+    if (scrollToId && selected?.id === scrollToId) {
+      document.getElementById(`job-detail-${scrollToId}`)?.scrollIntoView({ block: "start" });
+      setScrollToId(null);
+    }
+  }, [scrollToId, selected]);
 
   const visible = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -75,12 +108,12 @@ export default function Results() {
     try {
       const results = await Promise.allSettled(ids.map((id) => deleteAnalysis(id)));
       const failed = results.filter((r) => r.status === "rejected").length;
-      setError(failed ? `${failed} dari ${ids.length} analisis tidak dapat dihapus.` : null);
+      setError(failed ? `${failed} of ${ids.length} analyses could not be deleted.` : null);
       if (selected && ids.includes(selected.id)) setSelected(null);
       setChecked(new Set());
       setJobs(await fetchAnalysisJobs());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Tidak dapat menghapus");
+      setError(err instanceof Error ? err.message : "Could not delete");
     } finally {
       setBusy(false);
     }
@@ -92,7 +125,7 @@ export default function Results() {
       if (selected?.id === job.id) setSelected(updated);
       setJobs(await fetchAnalysisJobs());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Tidak dapat membatalkan pekerjaan ini");
+      setError(err instanceof Error ? err.message : "Could not cancel this job");
     }
   }
 
@@ -103,12 +136,15 @@ export default function Results() {
   }, [jobs]);
 
   async function open(job: AnalysisJob): Promise<void> {
+    if (selected?.id === job.id) {
+      setSelected(null);
+      return;
+    }
     try {
       setSelected(await fetchAnalysisJob(job.id));
       setError(null);
-      window.scrollTo({ top: 0, behavior: "smooth" });
     } catch {
-      setError("Tidak dapat memuat pekerjaan ini");
+      setError("Could not load this job");
     }
   }
 
@@ -116,33 +152,33 @@ export default function Results() {
     <section className="events-panel logs-page">
       <div className="events-head">
         <div>
-          <h2>Hasil Analisis</h2>
+          <h2>Analysis Results</h2>
           <span className="log-subtitle">
-            {jobs.length} pekerjaan · {counts.done ?? 0} selesai
-            {counts.failed ? ` · ${counts.failed} gagal` : ""}
-            {counts.cancelled ? ` · ${counts.cancelled} dibatalkan` : ""}
+            {jobs.length} jobs · {counts.done ?? 0} done
+            {counts.failed ? ` · ${counts.failed} failed` : ""}
+            {counts.cancelled ? ` · ${counts.cancelled} cancelled` : ""}
           </span>
         </div>
         <a className="link-btn" href="#/analysis">
-          Analisis baru →
+          New analysis →
         </a>
       </div>
       {error && <p className="error">{error}</p>}
 
       <div className="log-toolbar">
         <label>
-          Cari nama file
+          Search by filename
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="mis. kelas-a.mp4"
+            placeholder="e.g. classroom-a.mp4"
           />
         </label>
         <label>
           Status
           <select value={status} onChange={(e) => setStatus(e.target.value)}>
-            <option value="all">Semua status</option>
-            {Object.entries(STATUS_ID).map(([value, label]) => (
+            <option value="all">All statuses</option>
+            {Object.entries(STATUS_LABEL).map(([value, label]) => (
               <option key={value} value={value}>
                 {label}
               </option>
@@ -151,28 +187,20 @@ export default function Results() {
         </label>
       </div>
 
-      {selected && (
-        <JobDetail
-          job={selected}
-          onCancel={setCancelTarget}
-          onDelete={(job) => setDeleteTarget({ kind: "one", job })}
-        />
-      )}
-
       {!loaded ? (
-        <p className="muted">Memuat…</p>
+        <p className="muted">Loading…</p>
       ) : visible.length === 0 ? (
         <p className="muted">
           {jobs.length === 0
-            ? "Belum ada pekerjaan analisis. Mulai dari halaman Analisis Video."
-            : "Tidak ada pekerjaan yang cocok dengan filter saat ini."}
+            ? "No analysis jobs yet. Start on the Video Analysis page."
+            : "No jobs match the current filters."}
         </p>
       ) : (
         <>
           <div className={selectedIds.length > 0 ? "bulk-bar active" : "bulk-bar"} aria-live="polite">
             <label>
               <input type="checkbox" checked={allChecked} onChange={toggleAll} />
-              {selectedIds.length > 0 ? `${selectedIds.length} dipilih` : "Pilih semua yang selesai"}
+              {selectedIds.length > 0 ? `${selectedIds.length} selected` : "Select all finished"}
             </label>
             {selectedIds.length > 0 && (
               <button
@@ -181,25 +209,39 @@ export default function Results() {
                 disabled={busy}
                 onClick={() => setDeleteTarget({ kind: "many" })}
               >
-                {busy ? "Menghapus…" : `Hapus ${selectedIds.length} pilihan`}
+                {busy ? "Deleting…" : `Delete ${selectedIds.length} selected`}
               </button>
             )}
           </div>
           <ul className="events-list">
             {visible.map((job) => (
-              <li key={job.id} className={checked.has(job.id) ? "result-item selected" : "result-item"}>
+              <li
+                key={job.id}
+                className={`${checked.has(job.id) ? "result-item selected" : "result-item"}${
+                  selected?.id === job.id ? " expanded" : ""
+                }`}
+              >
                 {!active(job) && (
                   <input
                     type="checkbox"
                     checked={checked.has(job.id)}
                     onChange={() => toggle(job.id)}
-                    aria-label={`Pilih ${job.filename}`}
+                    aria-label={`Select ${job.filename}`}
                   />
                 )}
-                <button type="button" className="link-btn result-open" onClick={() => void open(job)}>
+                <button
+                  type="button"
+                  className="link-btn result-open"
+                  aria-expanded={selected?.id === job.id}
+                  aria-controls={`job-detail-${job.id}`}
+                  onClick={() => void open(job)}
+                >
                   <strong>{job.filename}</strong>{" "}
                   <span className="muted small">
                     {when(job.created_at)} · {job.progress}%
+                  </span>{" "}
+                  <span className="result-chevron" aria-hidden="true">
+                    {selected?.id === job.id ? "▾" : "▸"}
                   </span>
                 </button>
                 <span className="event-links">
@@ -210,7 +252,7 @@ export default function Results() {
                       className="link-btn delete-btn"
                       onClick={() => setCancelTarget(job)}
                     >
-                      Batalkan
+                      Cancel
                     </button>
                   )}
                   {!active(job) && (
@@ -219,10 +261,19 @@ export default function Results() {
                       className="link-btn delete-btn"
                       onClick={() => setDeleteTarget({ kind: "one", job })}
                     >
-                      Hapus
+                      Delete
                     </button>
                   )}
                 </span>
+                {selected && selected.id === job.id && (
+                  <div id={`job-detail-${job.id}`} className="result-detail">
+                    <JobDetail
+                      job={selected}
+                      onCancel={setCancelTarget}
+                      onDelete={(deleted) => setDeleteTarget({ kind: "one", job: deleted })}
+                    />
+                  </div>
+                )}
               </li>
             ))}
           </ul>
@@ -231,9 +282,9 @@ export default function Results() {
 
       {cancelTarget && (
         <ConfirmDialog
-          title="Batalkan analisis?"
-          message={`Proses ${cancelTarget.filename} akan berhenti dan hasil parsial dibuang.`}
-          confirmLabel="Batalkan analisis"
+          title="Cancel this analysis?"
+          message={`Processing of ${cancelTarget.filename} will stop and any partial results will be discarded.`}
+          confirmLabel="Cancel analysis"
           onConfirm={() => {
             const job = cancelTarget;
             setCancelTarget(null);
@@ -244,11 +295,11 @@ export default function Results() {
       )}
       {deleteTarget && (
         <ConfirmDialog
-          title={deleteTarget.kind === "one" ? "Hapus analisis ini?" : `Hapus ${selectedIds.length} analisis?`}
+          title={deleteTarget.kind === "one" ? "Delete this analysis?" : `Delete ${selectedIds.length} analyses?`}
           message={`${
-            deleteTarget.kind === "one" ? deleteTarget.job.filename : `${selectedIds.length} analisis`
-          }: hasil, kejadian di riwayat, dan video beranotasi akan dihapus permanen. Tindakan ini tidak dapat dibatalkan.`}
-          confirmLabel="Hapus permanen"
+            deleteTarget.kind === "one" ? deleteTarget.job.filename : `${selectedIds.length} analyses`
+          }: results, history events, and the annotated video will be permanently deleted. This cannot be undone.`}
+          confirmLabel="Delete permanently"
           onConfirm={() => void doDelete()}
           onClose={() => setDeleteTarget(null)}
         />

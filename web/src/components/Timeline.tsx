@@ -7,10 +7,10 @@ export function Timeline({ events }: { events: AnalysisEvent[]; totalS?: number 
       <table className="log-table">
         <thead>
           <tr>
-            <th>Waktu</th>
-            <th>Perilaku</th>
+            <th>Time</th>
+            <th>Behavior</th>
             <th>Track</th>
-            <th>Durasi</th>
+            <th>Duration</th>
           </tr>
         </thead>
         <tbody>
@@ -21,7 +21,7 @@ export function Timeline({ events }: { events: AnalysisEvent[]; totalS?: number 
                 <span className="behavior-badge">{behaviorLabel(e.behavior)}</span>
               </td>
               <td>#{e.track_id}</td>
-              <td>{e.duration_s.toFixed(1)} dtk</td>
+              <td>{e.duration_s.toFixed(1)} s</td>
             </tr>
           ))}
         </tbody>

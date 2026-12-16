@@ -684,6 +684,7 @@ def create_app(
                            e.snapshot_storage_path, e.clip_storage_path
                     FROM events e JOIN users u ON u.id = e.user_id
                     WHERE u.username = %s
+                      AND COALESCE(e.source, 'live') <> 'upload'
                     ORDER BY e.started_at DESC
                     LIMIT %s
                     """,
@@ -782,7 +783,8 @@ def create_app(
                                 "SELECT snapshot_path, clip_path, "
                                 "snapshot_storage_path, clip_storage_path "
                                 "FROM events e JOIN users u ON u.id = e.user_id "
-                                "WHERE u.username = %s",
+                                "WHERE u.username = %s "
+                                "AND COALESCE(e.source, 'live') <> 'upload'",
                                 (user.username,),
                             )
                             for snap_path, clip_path, snap_key, clip_key in cur.fetchall():
@@ -794,7 +796,8 @@ def create_app(
                                     storage_keys.append(str(clip_key))
                             cur.execute(
                                 "DELETE FROM events WHERE user_id = "
-                                "(SELECT id FROM users WHERE username = %s)",
+                                "(SELECT id FROM users WHERE username = %s) "
+                                "AND COALESCE(source, 'live') <> 'upload'",
                                 (user.username,),
                             )
             except Exception as exc:
@@ -928,14 +931,16 @@ def create_app(
                                     "SELECT e.track_id, e.behavior, e.snapshot_path, e.clip_path, "
                                     "e.snapshot_storage_path, e.clip_storage_path "
                                     "FROM events e JOIN users u ON u.id = e.user_id "
-                                    "WHERE e.id = %s AND u.username = %s",
+                                    "WHERE e.id = %s AND u.username = %s "
+                                    "AND COALESCE(e.source, 'live') <> 'upload'",
                                     (event_id, user.username),
                                 )
                                 db_row = cur.fetchone()
                                 if db_row is not None:
                                     cur.execute(
                                         "DELETE FROM events WHERE id = %s AND user_id = "
-                                        "(SELECT id FROM users WHERE username = %s)",
+                                        "(SELECT id FROM users WHERE username = %s) "
+                                        "AND COALESCE(source, 'live') <> 'upload'",
                                         (event_id, user.username),
                                     )
                 except Exception as exc:

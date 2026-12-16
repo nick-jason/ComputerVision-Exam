@@ -1,17 +1,70 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 
+const FOCUSABLE =
+  "button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])";
+
 export function Modal({ title, onClose, children, narrow }: { title: string; onClose: () => void; children: ReactNode; narrow?: boolean }) {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusRef = useRef<Element | null>(null);
+
+  // Move focus into the dialog on open and back to the trigger on close.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    returnFocusRef.current = document.activeElement;
+    const card = cardRef.current;
+    // Respect an autoFocus inside the dialog content (e.g. the DELETE input).
+    if (card && !card.contains(document.activeElement)) {
+      const first = card.querySelector<HTMLElement>(FOCUSABLE);
+      (first ?? card).focus();
+    }
+    return () => {
+      const target = returnFocusRef.current;
+      if (target instanceof HTMLElement) target.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onClose();
+        return;
+      }
+      if (e.key !== "Tab") return;
+      const card = cardRef.current;
+      if (!card) return;
+      const items = Array.from(card.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        (el) => !el.hasAttribute("disabled"),
+      );
+      if (items.length === 0) return;
+      const first = items[0];
+      const last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
   return (
     <div className="viewer-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={narrow ? "viewer-card narrow" : "viewer-card"} role="dialog" aria-modal="true" aria-label={title}>
+      <div
+        ref={cardRef}
+        className={narrow ? "viewer-card narrow" : "viewer-card"}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        tabIndex={-1}
+      >
         <div className="viewer-head">
           <strong>{title}</strong>
+          <button type="button" className="secondary-btn" onClick={onClose}>
+            Close
+          </button>
         </div>
         {children}
       </div>
