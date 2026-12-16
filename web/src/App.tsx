@@ -20,7 +20,7 @@ const pageFromHash = (): Page =>
     ? "logs"
     : window.location.hash === "#/analysis"
       ? "analysis"
-      : window.location.hash === "#/results"
+      : window.location.hash.startsWith("#/results")
         ? "results"
         : "live";
 
@@ -411,10 +411,18 @@ export default function App() {
       <aside className="sidebar">
         <Brand />
         <nav className="sidebar-nav" aria-label="Pages">
+          <span className="nav-group-label">Live</span>
           <a href="#/live" className={view === "live" ? "nav-btn active" : "nav-btn"} aria-current={view === "live" ? "page" : undefined} aria-label="Live" title="Live">
             <span className="nav-icon"><NavIcon kind="live" /></span>
             <span className="nav-label">Live</span>
           </a>
+          {isOwner && (
+            <a href="#/logs" className={view === "logs" ? "nav-btn active" : "nav-btn"} aria-current={view === "logs" ? "page" : undefined} aria-label="Event Log" title="Event Log">
+              <span className="nav-icon"><NavIcon kind="logs" /></span>
+              <span className="nav-label">Event Log</span>
+            </a>
+          )}
+          <span className="nav-group-label">Video Analysis</span>
           <a href="#/analysis" className={view === "analysis" ? "nav-btn active" : "nav-btn"} aria-current={view === "analysis" ? "page" : undefined} aria-label="Video Analysis" title="Video Analysis">
             <span className="nav-icon"><NavIcon kind="analysis" /></span>
             <span className="nav-label">Video Analysis</span>
@@ -423,12 +431,6 @@ export default function App() {
             <span className="nav-icon"><NavIcon kind="results" /></span>
             <span className="nav-label">Analysis Results</span>
           </a>
-          {isOwner && (
-            <a href="#/logs" className={view === "logs" ? "nav-btn active" : "nav-btn"} aria-current={view === "logs" ? "page" : undefined} aria-label="Event Log" title="Event Log">
-              <span className="nav-icon"><NavIcon kind="logs" /></span>
-              <span className="nav-label">Event Log</span>
-            </a>
-          )}
         </nav>
         <div className="sidebar-foot">
           <button

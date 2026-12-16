@@ -1,43 +1,27 @@
 import { useEffect, useState } from "react";
-import {
-  cancelAnalysis,
-  deleteAnalysis,
-  fetchAnalysisJob,
-  fetchAnalysisJobs,
-  uploadAnalysis,
-} from "../api";
+import { cancelAnalysis, fetchAnalysisJobs, uploadAnalysis } from "../api";
 import { ConfirmDialog } from "../components/Modal";
-import { JobDetail, StatusBadge, active, when } from "../components/JobDetail";
+import { StatusBadge, active, when } from "../components/JobDetail";
 import type { AnalysisJob } from "../types";
 
 export default function Analysis() {
   const [jobs, setJobs] = useState<AnalysisJob[]>([]);
-  const [selected, setSelected] = useState<AnalysisJob | null>(null);
   const [uploading, setUploading] = useState(false);
   const [pct, setPct] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<AnalysisJob | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<AnalysisJob | null>(null);
-
-  const selectedId = selected?.id;
-  const selectedActive = selected ? active(selected) : false;
 
   useEffect(() => {
     const tick = () => {
       fetchAnalysisJobs()
         .then(setJobs)
         .catch(() => undefined);
-      if (selectedId && selectedActive) {
-        fetchAnalysisJob(selectedId)
-          .then(setSelected)
-          .catch(() => undefined);
-      }
     };
     tick();
     const timer = window.setInterval(tick, 2000);
     return () => window.clearInterval(timer);
-  }, [selectedId, selectedActive]);
+  }, []);
 
   async function handleUpload(file: File | undefined): Promise<void> {
     if (!file || uploading) return;
@@ -45,8 +29,7 @@ export default function Analysis() {
     setPct(0);
     setError(null);
     try {
-      const job = await uploadAnalysis(file, (p) => setPct(p));
-      setSelected(job);
+      await uploadAnalysis(file, (p) => setPct(p));
       setJobs(await fetchAnalysisJobs());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
@@ -57,21 +40,10 @@ export default function Analysis() {
 
   async function doCancel(job: AnalysisJob): Promise<void> {
     try {
-      const updated = await cancelAnalysis(job.id);
-      if (selected?.id === job.id) setSelected(updated);
+      await cancelAnalysis(job.id);
       setJobs(await fetchAnalysisJobs());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not cancel this job");
-    }
-  }
-
-  async function doDelete(job: AnalysisJob): Promise<void> {
-    try {
-      await deleteAnalysis(job.id);
-      if (selected?.id === job.id) setSelected(null);
-      setJobs(await fetchAnalysisJobs());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete this analysis");
     }
   }
 
@@ -130,23 +102,19 @@ export default function Analysis() {
         )}
       </div>
 
-      {selected && (
-        <JobDetail job={selected} onCancel={setCancelTarget} onDelete={setDeleteTarget} />
-      )}
-
       <h3 className="jobs-title">Your analysis jobs</h3>
       {jobs.length === 0 ? (
         <p className="muted">No analysis jobs yet. Upload a video above to analyze it.</p>
       ) : (
         <ul className="events-list">
           {jobs.map((job) => (
-            <li key={job.id}>
-              <span>
+            <li key={job.id} className="analysis-job-item">
+              <a className="job-row-link" href={`#/results/${job.id}`}>
                 <strong>{job.filename}</strong>{" "}
                 <span className="muted small">
                   {when(job.created_at)} · {job.progress}%
                 </span>
-              </span>
+              </a>
               <span className="event-links">
                 <StatusBadge status={job.status} />
                 {active(job) && (
@@ -158,17 +126,6 @@ export default function Analysis() {
                     Cancel
                   </button>
                 )}
-                <button
-                  type="button"
-                  className="link-btn"
-                  onClick={() => {
-                    fetchAnalysisJob(job.id)
-                      .then(setSelected)
-                      .catch(() => setError("Could not load this job"));
-                  }}
-                >
-                  View
-                </button>
               </span>
             </li>
           ))}
@@ -186,19 +143,6 @@ export default function Analysis() {
             void doCancel(job);
           }}
           onClose={() => setCancelTarget(null)}
-        />
-      )}
-      {deleteTarget && (
-        <ConfirmDialog
-          title="Delete this analysis?"
-          message={`${deleteTarget.filename}: results, history events, and the annotated video will be permanently deleted. This cannot be undone.`}
-          confirmLabel="Delete permanently"
-          onConfirm={() => {
-            const job = deleteTarget;
-            setDeleteTarget(null);
-            void doDelete(job);
-          }}
-          onClose={() => setDeleteTarget(null)}
         />
       )}
     </section>

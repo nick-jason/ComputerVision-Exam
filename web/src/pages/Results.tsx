@@ -9,12 +9,19 @@ import { ConfirmDialog } from "../components/Modal";
 import { JobDetail, STATUS_LABEL, StatusBadge, active, when } from "../components/JobDetail";
 import type { AnalysisJob } from "../types";
 
+// Deep link from the Analysis page: #/results/<job-id> opens that job expanded.
+function jobIdFromHash(): string | null {
+  const match = window.location.hash.match(/^#\/results\/(.+)$/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
 export default function Results() {
   const [jobs, setJobs] = useState<AnalysisJob[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [selected, setSelected] = useState<AnalysisJob | null>(null);
+  const [scrollToId, setScrollToId] = useState<string | null>(null);
   const [cancelTarget, setCancelTarget] = useState<AnalysisJob | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<null | { kind: "one"; job: AnalysisJob } | { kind: "many" }>(null);
   const [checked, setChecked] = useState<Set<string>>(new Set());
@@ -42,6 +49,32 @@ export default function Results() {
     const timer = window.setInterval(tick, 3000);
     return () => window.clearInterval(timer);
   }, [selectedId, selectedActive]);
+
+  // Open the job named in the hash (#/results/<id>, linked from Analysis > View).
+  useEffect(() => {
+    const openFromHash = () => {
+      const id = jobIdFromHash();
+      if (!id) return;
+      setSearch("");
+      setStatus("all");
+      fetchAnalysisJob(id)
+        .then((job) => {
+          setSelected(job);
+          setScrollToId(job.id);
+        })
+        .catch(() => setError("Could not load this job"));
+    };
+    openFromHash();
+    window.addEventListener("hashchange", openFromHash);
+    return () => window.removeEventListener("hashchange", openFromHash);
+  }, []);
+
+  useEffect(() => {
+    if (scrollToId && selected?.id === scrollToId) {
+      document.getElementById(`job-detail-${scrollToId}`)?.scrollIntoView({ block: "start" });
+      setScrollToId(null);
+    }
+  }, [scrollToId, selected]);
 
   const visible = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -103,10 +136,13 @@ export default function Results() {
   }, [jobs]);
 
   async function open(job: AnalysisJob): Promise<void> {
+    if (selected?.id === job.id) {
+      setSelected(null);
+      return;
+    }
     try {
       setSelected(await fetchAnalysisJob(job.id));
       setError(null);
-      window.scrollTo({ top: 0, behavior: "smooth" });
     } catch {
       setError("Could not load this job");
     }
@@ -151,14 +187,6 @@ export default function Results() {
         </label>
       </div>
 
-      {selected && (
-        <JobDetail
-          job={selected}
-          onCancel={setCancelTarget}
-          onDelete={(job) => setDeleteTarget({ kind: "one", job })}
-        />
-      )}
-
       {!loaded ? (
         <p className="muted">Loading…</p>
       ) : visible.length === 0 ? (
@@ -187,7 +215,12 @@ export default function Results() {
           </div>
           <ul className="events-list">
             {visible.map((job) => (
-              <li key={job.id} className={checked.has(job.id) ? "result-item selected" : "result-item"}>
+              <li
+                key={job.id}
+                className={`${checked.has(job.id) ? "result-item selected" : "result-item"}${
+                  selected?.id === job.id ? " expanded" : ""
+                }`}
+              >
                 {!active(job) && (
                   <input
                     type="checkbox"
@@ -196,10 +229,19 @@ export default function Results() {
                     aria-label={`Select ${job.filename}`}
                   />
                 )}
-                <button type="button" className="link-btn result-open" onClick={() => void open(job)}>
+                <button
+                  type="button"
+                  className="link-btn result-open"
+                  aria-expanded={selected?.id === job.id}
+                  aria-controls={`job-detail-${job.id}`}
+                  onClick={() => void open(job)}
+                >
                   <strong>{job.filename}</strong>{" "}
                   <span className="muted small">
                     {when(job.created_at)} · {job.progress}%
+                  </span>{" "}
+                  <span className="result-chevron" aria-hidden="true">
+                    {selected?.id === job.id ? "▾" : "▸"}
                   </span>
                 </button>
                 <span className="event-links">
@@ -223,6 +265,15 @@ export default function Results() {
                     </button>
                   )}
                 </span>
+                {selected && selected.id === job.id && (
+                  <div id={`job-detail-${job.id}`} className="result-detail">
+                    <JobDetail
+                      job={selected}
+                      onCancel={setCancelTarget}
+                      onDelete={(deleted) => setDeleteTarget({ kind: "one", job: deleted })}
+                    />
+                  </div>
+                )}
               </li>
             ))}
           </ul>

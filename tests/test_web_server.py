@@ -2,7 +2,9 @@
 models/GPU/camera). Run: python -m unittest discover -s tests -v
 """
 
+import datetime
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -10,6 +12,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
@@ -250,6 +253,116 @@ class TestEventsApi(unittest.TestCase):
             "phone_use",
             (self.owner_dir / "events.jsonl").read_text(encoding="utf-8"),
         )
+
+
+class _FakeCursor:
+    def __init__(self, recorded):
+        self._recorded = recorded
+        self._sql = ""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self._sql = sql
+        self._recorded.append(sql)
+
+    def fetchall(self):
+        if "ORDER BY" in self._sql:
+            return [
+                (
+                    "11111111-1111-1111-1111-111111111111",
+                    "phone_use",
+                    1,
+                    0.9,
+                    2.0,
+                    [0, 0, 10, 10],
+                    datetime.datetime(2026, 12, 9, 10, 0, 0),
+                    datetime.datetime(2026, 12, 9, 10, 0, 2),
+                    "",
+                    "",
+                    "",
+                    "",
+                )
+            ]
+        return []
+
+    def fetchone(self):
+        return (1, "phone_use", "", "", "", "")
+
+
+class _FakeConn:
+    def __init__(self, recorded):
+        self._recorded = recorded
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def close(self):
+        pass
+
+    def cursor(self):
+        return _FakeCursor(self._recorded)
+
+
+class TestEventLogExcludesUploads(unittest.TestCase):
+    """The live Event Log (list / delete one / clear all) must only ever
+    touch source='live' rows; analysis uploads belong to Results."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        (root / "events" / "owner").mkdir(parents=True)
+        auth = UserStore(root / "auth.db")
+        auth.ensure_user("owner", "owner-pass", "owner")
+        config = {
+            "web": {},
+            "inference": {},
+            "thresholds": {},
+            "tracking": {},
+            "events": {},
+            "alerts": {},
+            "recording": {"output_dir": str(root / "events")},
+        }
+        with mock.patch.dict(os.environ, {"SUPABASE_DATABASE_URL": "fake-dsn"}):
+            self.app = create_app(
+                config,
+                auth,
+                service_factory=lambda user: SimpleNamespace(record_enabled=False),
+                analysis_pipeline=FakeAnalysisPipeline(),
+            )
+        self.sql = []
+        self._fake_psycopg = SimpleNamespace(connect=lambda dsn: _FakeConn(self.sql))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_event_log_queries_exclude_upload_rows(self):
+        with mock.patch.dict(sys.modules, {"psycopg": self._fake_psycopg}):
+            with TestClient(self.app) as client:
+                login = client.post(
+                    "/api/login", json={"username": "owner", "password": "owner-pass"}
+                )
+                self.assertEqual(login.status_code, 200)
+                self.assertEqual(client.get("/api/events").status_code, 200)
+                event_id = "11111111-1111-1111-1111-111111111111"
+                self.assertEqual(
+                    client.request("DELETE", f"/api/events/{event_id}").status_code, 200
+                )
+                self.assertEqual(client.request("DELETE", "/api/events").status_code, 200)
+
+        event_sql = [
+            s for s in self.sql if "FROM events" in s or "DELETE FROM events" in s
+        ]
+        self.assertTrue(event_sql)
+        for sql in event_sql:
+            self.assertIn("<> 'upload'", sql)
 
 
 class BlockingPipeline(FakeAnalysisPipeline):

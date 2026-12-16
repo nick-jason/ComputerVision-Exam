@@ -220,7 +220,8 @@ session can run at a time, because both share one GPU pipeline.
   `<user>/outputs/<job-id>/…` on completion and replayable from the job
   detail once the job is `done` — the raw original is never retained.
   Otherwise jobs are results-only. Results are a summary by behavior plus
-  detected events (owner jobs also appear in the Event log). **Cancel**
+  detected events (kept on this page only — uploaded-video events do not
+  appear in the live Event Log). **Cancel**
   stops a queued/processing job and discards its partial results. Each user
   only sees their own jobs.
 
