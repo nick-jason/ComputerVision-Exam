@@ -48,8 +48,8 @@
   --r-sm: 8px;
   --r: 12px;
   --r-lg: 16px;
-  --sans: "Fira Sans", Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --mono: "Fira Code", ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --dur: 180ms;
 
@@ -134,6 +134,7 @@ h2 { font-size: 1.05rem; }
   display: grid;
   grid-template-columns: 252px minmax(0, 1fr);
   min-height: 100vh;
+  transition: grid-template-columns 0.22s var(--ease);
 }
 
 .sidebar {
@@ -225,6 +226,20 @@ h2 { font-size: 1.05rem; }
 .theme-toggle { width: 100%; }
 .sidebar-foot .secondary-btn { width: 100%; }
 
+/* Collapsed rail: logo mark + nav/foot icons only (labels return on expand). */
+.app-shell.collapsed { grid-template-columns: 76px minmax(0, 1fr); }
+.app-shell.collapsed .sidebar { padding: 20px 10px 16px; }
+.app-shell.collapsed .brand { justify-content: center; padding: 2px 0; }
+.app-shell.collapsed .brand-text,
+.app-shell.collapsed .nav-label,
+.app-shell.collapsed .user-meta,
+.app-shell.collapsed .theme-toggle-label { display: none; }
+.app-shell.collapsed .nav-btn { justify-content: center; padding: 11px 0; gap: 0; }
+.app-shell.collapsed .sidebar-foot { align-items: center; }
+.app-shell.collapsed .sidebar-foot .secondary-btn,
+.app-shell.collapsed .theme-toggle { width: 44px; height: 44px; padding: 0; }
+.app-shell.collapsed .user-chip { justify-content: center; padding: 2px 0; }
+
 .content { min-width: 0; padding: 26px 28px 44px; }
 .content-inner { max-width: 1280px; margin: 0 auto; animation: rise 0.3s var(--ease) both; }
 
@@ -260,6 +275,16 @@ h2 { font-size: 1.05rem; }
   }
   .sidebar-foot .secondary-btn, .theme-toggle { width: auto; }
   .user-meta { display: none; }
+  /* Collapse is a desktop rail only; the mobile top bar always shows labels. */
+  .app-shell.collapsed { grid-template-columns: 1fr; }
+  .app-shell.collapsed .sidebar { padding: 12px 16px; }
+  .app-shell.collapsed .brand { justify-content: flex-start; }
+  .app-shell.collapsed .brand-text { display: flex; }
+  .app-shell.collapsed .nav-label { display: inline; }
+  .app-shell.collapsed .nav-btn { justify-content: flex-start; padding: 8px 11px; gap: 11px; }
+  .app-shell.collapsed .sidebar-foot .secondary-btn,
+  .app-shell.collapsed .theme-toggle { width: auto; height: auto; padding: 9px 16px; }
+  .collapse-btn { display: none; }
   .content { padding: 20px 16px 36px; }
 }
 

@@ -103,6 +103,13 @@ export default function App() {
   const [deleteTarget, setDeleteTarget] = useState<EventRow | null>(null);
   const [clearLogOpen, setClearLogOpen] = useState(false);
   const [viewer, setViewer] = useState<{ kind: "image" | "video"; url: string; title: string } | null>(null);
+  const [navCollapsed, setNavCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("lcv-nav-collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
 
   const {
     streaming,
@@ -271,6 +278,18 @@ export default function App() {
     }
   }
 
+  function toggleNav(): void {
+    setNavCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("lcv-nav-collapsed", next ? "1" : "0");
+      } catch {
+        // Non-fatal: collapse still works for this session.
+      }
+      return next;
+    });
+  }
+
   async function handleLogout(): Promise<void> {
     reset();
     await logout();
@@ -388,30 +407,43 @@ export default function App() {
   const liveStateLabel = { live: "Live", connecting: "Connecting…", ready: "Camera on", idle: "Idle" }[liveState];
 
   return (
-    <div className="app-shell">
+    <div className={navCollapsed ? "app-shell collapsed" : "app-shell"}>
       <aside className="sidebar">
         <Brand />
         <nav className="sidebar-nav" aria-label="Pages">
-          <a href="#/live" className={view === "live" ? "nav-btn active" : "nav-btn"} aria-current={view === "live" ? "page" : undefined}>
+          <a href="#/live" className={view === "live" ? "nav-btn active" : "nav-btn"} aria-current={view === "live" ? "page" : undefined} aria-label="Live" title="Live">
             <span className="nav-icon"><NavIcon kind="live" /></span>
-            Live
+            <span className="nav-label">Live</span>
           </a>
-          <a href="#/analysis" className={view === "analysis" ? "nav-btn active" : "nav-btn"} aria-current={view === "analysis" ? "page" : undefined}>
+          <a href="#/analysis" className={view === "analysis" ? "nav-btn active" : "nav-btn"} aria-current={view === "analysis" ? "page" : undefined} aria-label="Video Analysis" title="Video Analysis">
             <span className="nav-icon"><NavIcon kind="analysis" /></span>
-            Video Analysis
+            <span className="nav-label">Video Analysis</span>
           </a>
-          <a href="#/results" className={view === "results" ? "nav-btn active" : "nav-btn"} aria-current={view === "results" ? "page" : undefined}>
+          <a href="#/results" className={view === "results" ? "nav-btn active" : "nav-btn"} aria-current={view === "results" ? "page" : undefined} aria-label="Analysis Results" title="Analysis Results">
             <span className="nav-icon"><NavIcon kind="results" /></span>
-            Analysis Results
+            <span className="nav-label">Analysis Results</span>
           </a>
           {isOwner && (
-            <a href="#/logs" className={view === "logs" ? "nav-btn active" : "nav-btn"} aria-current={view === "logs" ? "page" : undefined}>
+            <a href="#/logs" className={view === "logs" ? "nav-btn active" : "nav-btn"} aria-current={view === "logs" ? "page" : undefined} aria-label="Event Log" title="Event Log">
               <span className="nav-icon"><NavIcon kind="logs" /></span>
-              Event Log
+              <span className="nav-label">Event Log</span>
             </a>
           )}
         </nav>
         <div className="sidebar-foot">
+          <button
+            type="button"
+            className="secondary-btn collapse-btn"
+            onClick={toggleNav}
+            aria-expanded={!navCollapsed}
+            aria-label={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              {navCollapsed ? <path d="M9 6l6 6-6 6" /> : <path d="M15 6l-6 6 6 6" />}
+            </svg>
+            <span className="nav-label">{navCollapsed ? "Expand" : "Collapse"}</span>
+          </button>
           <ThemeToggle theme={theme} onToggle={toggleTheme} />
           <div className="user-chip">
             <span className="avatar" aria-hidden="true">{user.username.charAt(0)}</span>
@@ -420,8 +452,12 @@ export default function App() {
               <span>{user.role}</span>
             </span>
           </div>
-          <button type="button" className="secondary-btn" onClick={handleLogout}>
-            Log out
+          <button type="button" className="secondary-btn logout-btn" onClick={handleLogout} aria-label="Log out" title="Log out">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M9 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3" />
+              <path d="M16 17l5-5-5-5M21 12H9" />
+            </svg>
+            <span className="nav-label">Log out</span>
           </button>
         </div>
       </aside>
