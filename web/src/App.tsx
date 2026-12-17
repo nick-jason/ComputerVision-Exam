@@ -24,6 +24,14 @@ function formatEventTime(ts: string): string {
   return `${date}, ${time}`;
 }
 
+/** Events younger than this get the pulsing NEW chip in the sidebar roster. */
+const NEW_EVENT_MS = 60_000;
+const eventKey = (row: EventRow): string => `${row.timestamp}-${row.behavior}-${row.track_id}`;
+const isNewEvent = (row: EventRow, now: number): boolean => {
+  const t = new Date(row.timestamp).getTime();
+  return !Number.isNaN(t) && now - t < NEW_EVENT_MS;
+};
+
 type Page = "live" | "logs" | "analysis" | "results";
 // Hash routes so back/forward, refresh and bookmarks keep the current page.
 const pageFromHash = (): Page =>
@@ -114,7 +122,7 @@ export default function App() {
   const [logPage, setLogPage] = useState(1);
   const [deleteTarget, setDeleteTarget] = useState<EventRow | null>(null);
   const [clearLogOpen, setClearLogOpen] = useState(false);
-  const [viewer, setViewer] = useState<{ kind: "image" | "video"; url: string; title: string } | null>(null);
+  const [viewer, setViewer] = useState<{ kind: "image" | "video"; url: string; title: string; key?: string } | null>(null);
   const [navCollapsed, setNavCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("lcv-nav-collapsed") === "1";
@@ -250,14 +258,14 @@ export default function App() {
   function openSnapshot(row: EventRow): void {
     const url = fileUrl(row.snapshot_url);
     if (url) {
-      setViewer({ kind: "image", url, title: `Snapshot · ${behaviorLabel(row.behavior)} · ${row.timestamp.replace("T", " ")}` });
+      setViewer({ kind: "image", url, key: eventKey(row), title: `Snapshot · ${behaviorLabel(row.behavior)} · ${row.timestamp.replace("T", " ")}` });
     }
   }
 
   function openClip(row: EventRow): void {
     const url = fileUrl(row.clip_url);
     if (url) {
-      setViewer({ kind: "video", url, title: `Clip · ${behaviorLabel(row.behavior)} · ${row.timestamp.replace("T", " ")}` });
+      setViewer({ kind: "video", url, key: eventKey(row), title: `Clip · ${behaviorLabel(row.behavior)} · ${row.timestamp.replace("T", " ")}` });
     }
   }
 
@@ -569,12 +577,6 @@ export default function App() {
 
       <div className="layout" style={{ display: view === "live" ? "grid" : "none" }}>
         <div className="main-col">
-          <div className="page-head">
-            <p className="eyebrow">Live monitoring</p>
-            <h2>Live analysis</h2>
-            <p className="page-sub">Camera frames are analyzed on the server in real time. Detected behaviors appear here and in the event log.</p>
-          </div>
-
           <div className="stage-card">
           <section
             className="stage"
@@ -684,35 +686,49 @@ export default function App() {
         <aside className="side-col">
           {isOwner ? (
             <section className="events-panel">
-              <div className="events-head">
-                <div>
-                  <h2>
-                    Recent events <span className="live-dot" aria-hidden="true" title="Auto-updates every 3 seconds">●</span>
-                  </h2>
-                  <span className="log-subtitle">Updates automatically</span>
-                </div>
+              {(() => {
+                const now = Date.now();
+                const shown = events.slice(0, SIDEBAR_EVENTS);
+                const newCount = shown.filter((row) => isNewEvent(row, now)).length;
+                return (
+                  <>
+              <div className="roster-head">
+                <span className="roster-title">
+                  Recent events ({shown.length})
+                  {newCount > 0 && <span className="roster-new-count">&nbsp;•&nbsp;{newCount} new</span>}
+                </span>
                 <a className="link-btn" href="#/logs">
                   View all <Icon name="arrowRight" size={16} />
                 </a>
               </div>
               {eventsMsg && <p className="error">{eventsMsg}</p>}
               {events.length === 0 ? (
-                <p className="muted">No events yet. Start analysis and trigger a behavior (e.g. phone use for a few seconds).</p>
+                <p className="roster-empty">No events yet. Start analysis and trigger a behavior (e.g. phone use for a few seconds).</p>
               ) : (
-                <ul className="events-list">
-                  {events.slice(0, SIDEBAR_EVENTS).map((row, index) => (
-                    <li key={`${row.timestamp}-${row.behavior}-${index}`} className="event-item">
-                      <div className="event-main">
-                        <div className="event-title">
-                          <strong>{behaviorLabel(row.behavior)}</strong>
-                          <span className="event-duration">{row.duration_s.toFixed(1)}s</span>
+                <ul className="roster-list">
+                  {shown.map((row, index) => {
+                    const fresh = isNewEvent(row, now);
+                    const selected = viewer?.key === eventKey(row);
+                    return (
+                    <li
+                      key={`${eventKey(row)}-${index}`}
+                      className={`roster-item${fresh ? " is-new" : ""}${selected ? " selected" : ""}`}
+                    >
+                      <div className="roster-text">
+                        <div className="roster-name">
+                          <span className="roster-name-label">{behaviorLabel(row.behavior)}</span>
+                          {fresh && <span className="live-chip">New</span>}
                         </div>
-                        <div className="event-meta">
-                          <span>Track #{row.track_id}</span>
-                          <span aria-hidden="true">·</span>
-                          <time dateTime={row.timestamp} title={row.timestamp}>
-                            {formatEventTime(row.timestamp)}
-                          </time>
+                        <div className={`roster-status-line${fresh ? " is-new" : ""}`}>
+                          <span className={`status-dot${fresh ? " pulse" : ""}`} aria-hidden="true" />
+                          <span className="status-text">Track #{row.track_id}</span>
+                          <span className="status-sep" aria-hidden="true">—</span>
+                          <span className="status-meta">
+                            {row.duration_s.toFixed(1)}s ·{" "}
+                            <time dateTime={row.timestamp} title={row.timestamp}>
+                              {formatEventTime(row.timestamp)}
+                            </time>
+                          </span>
                         </div>
                       </div>
                       <span className="event-actions">
@@ -740,9 +756,17 @@ export default function App() {
                         )}
                       </span>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               )}
+              <div className="roster-note">
+                <Icon name="info" size={15} />
+                <span>Snapshots and clips are saved to your owner folder. This list refreshes every 3 seconds.</span>
+              </div>
+                  </>
+                );
+              })()}
             </section>
           ) : (
             <section className="events-panel">
