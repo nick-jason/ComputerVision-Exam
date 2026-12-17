@@ -92,6 +92,21 @@ class TestPostgresEventWriter(unittest.TestCase):
         self.assertEqual(params[10], "owner/snapshots/a.jpg")
         self.assertEqual(params[11], "owner/clips/a.mp4")
 
+    def test_storage_keys_use_upload_prefix_not_username(self):
+        # Uploads go under the output folder name ("owner"); a renamed owner
+        # account must not make the DB point at keys that do not exist.
+        conn = FakeConn()
+        writer = PostgresEventWriter(
+            "postgresql://fake",
+            username="nick",
+            storage_owner="owner",
+            connect_factory=lambda dsn: conn,
+        )
+        writer(make_payload())
+        params = [q for q in conn.queries if "INSERT INTO events" in q[0]][0][1]
+        self.assertEqual(params[10], "owner/snapshots/a.jpg")
+        self.assertEqual(params[11], "owner/clips/a.mp4")
+
     def test_schema_created_once(self):
         conn = FakeConn()
         writer = PostgresEventWriter(
@@ -132,7 +147,7 @@ class TestDbOnlyLogger(unittest.TestCase):
             self.assertFalse((Path(tmp) / "events.jsonl").exists())
             self.assertFalse((Path(tmp) / "events.csv").exists())
 
-    def test_db_failure_writes_no_local_files_in_db_only_mode(self):
+    def test_db_failure_keeps_local_row_in_db_only_mode(self):
         attempts = []
 
         def failing_writer(payload):
@@ -145,8 +160,8 @@ class TestDbOnlyLogger(unittest.TestCase):
             )
             logger.log(_finished_event())
             self.assertEqual(len(attempts), 1)  # DB was attempted...
-            self.assertFalse((Path(tmp) / "events.jsonl").exists())  # ...but nothing stored locally
-            self.assertFalse((Path(tmp) / "events.csv").exists())
+            self.assertTrue((Path(tmp) / "events.jsonl").exists())  # ...and kept locally
+            self.assertTrue((Path(tmp) / "events.csv").exists())
 
 
 if __name__ == "__main__":

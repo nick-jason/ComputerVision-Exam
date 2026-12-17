@@ -7,7 +7,9 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -74,6 +76,29 @@ class TestUserStore(unittest.TestCase):
         self.store.delete_session(token)
         self.assertIsNone(self.store.user_for_token(token))
         self.assertIsNone(self.store.user_for_token(""))
+
+
+class TestPostgresSessionCache(unittest.TestCase):
+    def test_lookup_is_cached_until_logout(self):
+        row = (datetime.now(timezone.utc) + timedelta(days=1), "owner", "owner", True)
+        cur = mock.MagicMock()
+        cur.__enter__.return_value = cur
+        cur.fetchone.return_value = row
+        conn = mock.MagicMock()
+        conn.cursor.return_value = cur
+        psycopg = mock.Mock()
+        psycopg.connect.return_value = conn
+        conn.__enter__.return_value = conn
+
+        with mock.patch.dict(sys.modules, {"psycopg": psycopg}):
+            store = PostgresUserStore("postgresql://fake")
+            self.assertEqual(store.user_for_token("t").username, "owner")
+            self.assertEqual(store.user_for_token("t").username, "owner")
+            self.assertEqual(psycopg.connect.call_count, 1)
+
+            store.delete_session("t")
+            cur.fetchone.return_value = None
+            self.assertIsNone(store.user_for_token("t"))
 
 
 class TestLoginLimiter(unittest.TestCase):

@@ -12,6 +12,7 @@ owner account; the showcase account is live-only (no frames persisted).
 from __future__ import annotations
 
 import itertools
+import sys
 import threading
 import time
 from datetime import datetime

@@ -75,7 +75,9 @@ class SupabaseStorageUploader:
 
             post = requests.post
         try:
-            response = post(url, headers=headers, data=path.read_bytes(), timeout=self.timeout)
+            # A file object streams from disk; annotated videos can be large.
+            with path.open("rb") as handle:
+                response = post(url, headers=headers, data=handle, timeout=self.timeout)
         except Exception as exc:
             print(f"[storage] upload failed for {storage_key}: {exc}", file=sys.stderr, flush=True)
             return False

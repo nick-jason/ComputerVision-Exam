@@ -106,11 +106,15 @@ class PostgresEventWriter:
         connect_factory: Optional[Callable] = None,
         job_id: Optional[str] = None,
         source: str = "live",
+        storage_owner: Optional[str] = None,
     ) -> None:
         if not database_url:
             raise ValueError("database_url is required for PostgresEventWriter")
         self._dsn = database_url
         self.username = username
+        # Bucket key prefix: must match the uploader's (the output folder name,
+        # e.g. "owner"), not the login name, or deletes miss the real objects.
+        self.storage_owner = storage_owner or username
         self.job_id = job_id
         self.source = source
         self._connect_factory = connect_factory
@@ -189,10 +193,10 @@ class PostgresEventWriter:
                                     ended_at,
                                     snapshot_path,
                                     clip_path,
-                                    storage_key_for_local_path(snapshot_path, self.username)
+                                    storage_key_for_local_path(snapshot_path, self.storage_owner)
                                     if snapshot_path
                                     else "",
-                                    storage_key_for_local_path(clip_path, self.username)
+                                    storage_key_for_local_path(clip_path, self.storage_owner)
                                     if clip_path
                                     else "",
                                     self.job_id,

@@ -133,6 +133,23 @@ class TestAnalyzeVideoFile(unittest.TestCase):
                     should_cancel=should_cancel,
                 )
 
+    def test_max_duration_enforced_while_processing(self):
+        # Browser WebM often reports no frame count, so the upload-time check
+        # is skipped; the limit must still hold during processing.
+        with tempfile.TemporaryDirectory() as tmp:
+            video = write_video(Path(tmp) / "clip.mp4")  # 3 s at 10 fps
+            out = Path(tmp) / "out.mp4"
+            with self.assertRaisesRegex(ValueError, "too long"):
+                analyze_video_file(
+                    video,
+                    ShiftingPipeline(),
+                    thresholds={},
+                    track_cfg={"window_s": 10.0, "stale_s": 2.0},
+                    output_path=out,
+                    max_duration_s=1.0,
+                )
+            self.assertFalse(out.exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
