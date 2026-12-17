@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { cancelAnalysis, fetchAnalysisJobs, uploadAnalysis } from "../api";
 import { ConfirmDialog } from "../components/Modal";
 import { StatusBadge, active, when } from "../components/JobDetail";
+import { Icon } from "../components/Icon";
 import type { AnalysisJob } from "../types";
 
 export default function Analysis() {
@@ -73,6 +74,7 @@ export default function Analysis() {
       >
         <p>Drag and drop a video (MP4/WebM/MOV, max 500 MB / 10 minutes)</p>
         <label className="upload-btn">
+          <Icon name="upload" />
           Choose video
           <input
             className="visually-hidden"
@@ -120,9 +122,10 @@ export default function Analysis() {
                 {active(job) && (
                   <button
                     type="button"
-                    className="link-btn delete-btn"
+                    className="link-btn tone tone-amber"
                     onClick={() => setCancelTarget(job)}
                   >
+                    <Icon name="ban" size={16} />
                     Cancel
                   </button>
                 )}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { clearEvents, deleteEvent, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin, streamFileUrl } from "./api";
 import { behaviorLabel } from "./lib/behaviors";
@@ -6,6 +6,8 @@ import Analysis from "./pages/Analysis";
 import Results from "./pages/Results";
 import { ConfirmDialog, Modal } from "./components/Modal";
 import { ThemeToggle } from "./components/ThemeToggle";
+import { Icon } from "./components/Icon";
+import { ConfidenceMeter } from "./components/ConfidenceMeter";
 import { useLiveSession } from "./hooks/useLiveSession";
 import { useTheme } from "./lib/theme";
 import type { EventRow, User } from "./types";
@@ -110,6 +112,9 @@ export default function App() {
       return false;
     }
   });
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const accountRef = useRef<HTMLDivElement>(null);
 
   const {
     streaming,
@@ -155,10 +160,39 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onHash = () => setPage(pageFromHash());
+    const onHash = () => {
+      setPage(pageFromHash());
+      setMobileNavOpen(false);
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileNavOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mobileNavOpen]);
+
+  // Account menu closes on an outside click or Escape.
+  useEffect(() => {
+    if (!accountOpen) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!accountRef.current?.contains(e.target as Node)) setAccountOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAccountOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [accountOpen]);
 
   useEffect(() => {
     if (user?.role === "owner") {
@@ -290,7 +324,15 @@ export default function App() {
     });
   }
 
+  // Hamburger: icon rail on desktop, slide-in drawer on narrow screens.
+  function handleMenuToggle(): void {
+    if (window.matchMedia("(max-width: 900px)").matches) setMobileNavOpen((open) => !open);
+    else toggleNav();
+  }
+
   async function handleLogout(): Promise<void> {
+    setMobileNavOpen(false);
+    setAccountOpen(false);
     reset();
     await logout();
     setUser(null);
@@ -351,14 +393,16 @@ export default function App() {
               <>
                 <div className="quick-login">
                   <button type="button" disabled={loggingIn} onClick={() => void handleQuickLogin("owner")}>
+                    <Icon name="user" />
                     Continue as owner
                   </button>
                   <button
                     type="button"
-                    className="showcase-btn"
+                    className="showcase-btn tone tone-violet"
                     disabled={loggingIn}
                     onClick={() => void handleQuickLogin("showcase")}
                   >
+                    <Icon name="eye" />
                     Continue as showcase
                   </button>
                 </div>
@@ -389,6 +433,7 @@ export default function App() {
             </label>
             {loginError && <p className="error" role="alert">{loginError}</p>}
             <button type="submit" disabled={loggingIn}>
+              {!loggingIn && <Icon name="logIn" />}
               {loggingIn ? "Signing in…" : "Sign in"}
             </button>
           </form>
@@ -403,13 +448,81 @@ export default function App() {
   const activeNow = latest?.active_events ?? [];
   const showAlertBadge = alertsNow.length > 0 || activeNow.length > 0;
   const taggedPeople = (latest?.people ?? []).filter((p) => p.tags);
-  const liveState = streaming ? (latest ? "live" : "connecting") : cameraOn ? "ready" : "idle";
-  const liveStateLabel = { live: "Live", connecting: "Connecting…", ready: "Camera on", idle: "Idle" }[liveState];
+  // No status is shown while the camera is off.
+  const liveState = streaming ? (latest ? "live" : "connecting") : cameraOn ? "ready" : null;
+  const liveStateLabel = liveState && { live: "Live", connecting: "Connecting…", ready: "Camera on" }[liveState];
+
+  const statusTone = liveState && { live: "online", connecting: "away", ready: "ready" }[liveState];
+  const shellClass = ["app-shell", navCollapsed && "collapsed", mobileNavOpen && "nav-open"].filter(Boolean).join(" ");
 
   return (
-    <div className={navCollapsed ? "app-shell collapsed" : "app-shell"}>
-      <aside className="sidebar">
-        <Brand />
+    <div className={shellClass}>
+      <header className="app-header">
+        <div className="header-left">
+          <button
+            type="button"
+            className="sidebar-toggle"
+            onClick={handleMenuToggle}
+            aria-controls="app-sidebar"
+            aria-label="Toggle sidebar"
+            title="Toggle sidebar"
+          >
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
+          </button>
+          <a className="header-logo" href="#/live">
+            <span className="brand-mark" aria-hidden="true" />
+            <span className="header-title">LiveComputerVision</span>
+          </a>
+        </div>
+        <div className="header-right">
+          {liveState && (
+            <span className={`status-indicator ${statusTone}`} aria-live="polite">
+              <span className="status-dot" aria-hidden="true" />
+              <span className="status-text">{liveStateLabel}</span>
+            </span>
+          )}
+          <ThemeToggle theme={theme} onToggle={toggleTheme} />
+          <div className="account" ref={accountRef}>
+            <button
+              type="button"
+              className={accountOpen ? "user-pill open" : "user-pill"}
+              onClick={() => setAccountOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={accountOpen}
+              aria-controls="account-menu"
+              title="Account"
+            >
+              <span className="user-meta">
+                <strong>{user.username}</strong>
+                <span>{user.role}</span>
+              </span>
+              <span className="avatar" aria-hidden="true">{user.username.charAt(0)}</span>
+            </button>
+            {accountOpen && (
+              <div className="context-menu" id="account-menu" role="menu" aria-label="Account">
+                <div className="context-menu-head">
+                  <span className="avatar" aria-hidden="true">{user.username.charAt(0)}</span>
+                  <span className="context-menu-user">
+                    <strong>{user.username}</strong>
+                    <span>{user.role}</span>
+                  </span>
+                </div>
+                <button type="button" role="menuitem" className="context-menu-item danger" onClick={handleLogout}>
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M9 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3" />
+                    <path d="M16 17l5-5-5-5M21 12H9" />
+                  </svg>
+                  Log out
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <aside className="sidebar" id="app-sidebar">
         <nav className="sidebar-nav" aria-label="Pages">
           <span className="nav-group-label">Live</span>
           <a href="#/live" className={view === "live" ? "nav-btn active" : "nav-btn"} aria-current={view === "live" ? "page" : undefined} aria-label="Live" title="Live">
@@ -432,37 +545,8 @@ export default function App() {
             <span className="nav-label">Analysis Results</span>
           </a>
         </nav>
-        <div className="sidebar-foot">
-          <button
-            type="button"
-            className="secondary-btn collapse-btn"
-            onClick={toggleNav}
-            aria-expanded={!navCollapsed}
-            aria-label={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-            title={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-          >
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              {navCollapsed ? <path d="M9 6l6 6-6 6" /> : <path d="M15 6l-6 6 6 6" />}
-            </svg>
-            <span className="nav-label">{navCollapsed ? "Expand" : "Collapse"}</span>
-          </button>
-          <ThemeToggle theme={theme} onToggle={toggleTheme} />
-          <div className="user-chip">
-            <span className="avatar" aria-hidden="true">{user.username.charAt(0)}</span>
-            <span className="user-meta">
-              <strong>{user.username}</strong>
-              <span>{user.role}</span>
-            </span>
-          </div>
-          <button type="button" className="secondary-btn logout-btn" onClick={handleLogout} aria-label="Log out" title="Log out">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M9 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3" />
-              <path d="M16 17l5-5-5-5M21 12H9" />
-            </svg>
-            <span className="nav-label">Log out</span>
-          </button>
-        </div>
       </aside>
+      <div className="sidebar-backdrop" onClick={() => setMobileNavOpen(false)} aria-hidden="true" />
 
       <div className="content">
         <div className="content-inner">
@@ -496,7 +580,7 @@ export default function App() {
               style={{ transform: mirror ? "scaleX(-1)" : "none" }}
             />
             <canvas ref={canvasRef} width={640} height={480} />
-            <span className={`state-pill ${liveState}`}>{liveStateLabel}</span>
+            {liveState && <span className={`state-pill ${liveState}`}>{liveStateLabel}</span>}
             <div className="badges">
               {latest?.recording && <span className="badge rec">● REC</span>}
               {showAlertBadge && <span className="badge alert">ALERT</span>}
@@ -506,7 +590,8 @@ export default function App() {
                 <span className="lens" aria-hidden="true" />
                 <h3>Camera is off</h3>
                 <p>Start analysis to see the live pose overlay. Frames stay in your browser until you start.</p>
-                <button type="button" onClick={startAnalysis}>
+                <button type="button" className="btn-lg tone tone-green" onClick={startAnalysis}>
+                  <Icon name="play" />
                   Start analysis
                 </button>
               </div>
@@ -515,25 +600,30 @@ export default function App() {
 
           <section className="controls">
             {!streaming ? (
-              <button type="button" onClick={startAnalysis}>
+              <button type="button" className="tone tone-green" onClick={startAnalysis}>
+                <Icon name="play" />
                 Start analysis
               </button>
             ) : (
-              <button type="button" onClick={stopAnalysis}>
+              <button type="button" className="stop-btn" onClick={stopAnalysis}>
+                <Icon name="stop" />
                 Stop analysis
               </button>
             )}
-            <button type="button" className="secondary-btn" disabled={!cameraOn} onClick={handleStopCamera}>
+            <button type="button" className="secondary-btn tone tone-amber" disabled={!cameraOn} onClick={handleStopCamera}>
+              <Icon name="cameraOff" />
               Turn off camera
             </button>
             <span className="controls-spacer" />
             <label className="toggle-chip">
-              <input type="checkbox" checked={mirror} onChange={(e) => handleMirrorChange(e.target.checked)} />
+              <Icon name="flip" />
               Mirror view
+              <input type="checkbox" role="switch" className="switch" checked={mirror} onChange={(e) => handleMirrorChange(e.target.checked)} />
             </label>
             <label className="toggle-chip">
-              <input type="checkbox" checked={beepOn} onChange={(e) => handleBeepChange(e.target.checked)} />
+              <Icon name="bell" />
               Beep on alert
+              <input type="checkbox" role="switch" className="switch" checked={beepOn} onChange={(e) => handleBeepChange(e.target.checked)} />
             </label>
           </section>
           </div>
@@ -591,7 +681,7 @@ export default function App() {
                   <span className="log-subtitle">Updates automatically</span>
                 </div>
                 <a className="link-btn" href="#/logs">
-                  View all →
+                  View all <Icon name="arrowRight" size={16} />
                 </a>
               </div>
               {eventsMsg && <p className="error">{eventsMsg}</p>}
@@ -611,12 +701,14 @@ export default function App() {
                       </div>
                       <span className="event-links">
                         {fileUrl(row.snapshot_url) && (
-                          <button type="button" className="link-btn" onClick={() => openSnapshot(row)}>
+                          <button type="button" className="link-btn tone tone-amber" onClick={() => openSnapshot(row)}>
+                            <Icon name="image" size={16} />
                             Snapshot
                           </button>
                         )}
                         {fileUrl(row.clip_url) && (
-                          <button type="button" className="link-btn" onClick={() => openClip(row)}>
+                          <button type="button" className="link-btn tone tone-violet" onClick={() => openClip(row)}>
+                            <Icon name="film" size={16} />
                             Clip
                           </button>
                         )}
@@ -632,10 +724,11 @@ export default function App() {
                 <h2>Live session log</h2>
                 <button
                   type="button"
-                  className="secondary-btn"
+                  className="secondary-btn tone tone-amber"
                   disabled={alertLog.length === 0}
                   onClick={clearAlertLog}
                 >
+                  <Icon name="eraser" size={16} />
                   Clear
                 </button>
               </div>
@@ -679,6 +772,7 @@ export default function App() {
               disabled={allEvents.length === 0}
               onClick={() => setClearLogOpen(true)}
             >
+              <Icon name="trash" size={16} />
               Delete all…
             </button>
           </div>
@@ -741,7 +835,9 @@ export default function App() {
                         </td>
                         <td>#{row.track_id}</td>
                         <td>{row.duration_s.toFixed(1)}s</td>
-                        <td>{row.confidence.toFixed(2)}</td>
+                        <td>
+                          <ConfidenceMeter value={row.confidence} />
+                        </td>
                         <td className="event-links">
                           {fileUrl(row.snapshot_url) && (
                             <button
@@ -754,8 +850,9 @@ export default function App() {
                             </button>
                           )}
                           {fileUrl(row.clip_url) && (
-                            <button type="button" className="link-btn" onClick={() => openClip(row)}>
-                              ▶ clip
+                            <button type="button" className="link-btn tone tone-violet" onClick={() => openClip(row)}>
+                              <Icon name="film" size={16} />
+                              Clip
                             </button>
                           )}
                           {!fileUrl(row.snapshot_url) && !fileUrl(row.clip_url) && <span className="muted">—</span>}
@@ -764,11 +861,12 @@ export default function App() {
                           {row.id && (
                             <button
                               type="button"
-                              className="link-btn delete-btn"
-                              title="Permanently delete this log entry and its files"
+                              className="icon-btn danger"
+                              data-tooltip="Delete event"
+                              aria-label="Delete event"
                               onClick={() => setDeleteTarget(row)}
                             >
-                              Delete
+                              <Icon name="trash" size={16} />
                             </button>
                           )}
                         </td>
@@ -780,10 +878,11 @@ export default function App() {
               <div className="log-pagination">
                 <button
                   type="button"
-                  className="secondary-btn"
+                  className="secondary-btn tone tone-slate"
                   disabled={currentLogPage <= 1}
                   onClick={() => setLogPage(currentLogPage - 1)}
                 >
+                  <Icon name="chevronLeft" size={16} />
                   Previous
                 </button>
                 <span>
@@ -791,11 +890,12 @@ export default function App() {
                 </span>
                 <button
                   type="button"
-                  className="secondary-btn"
+                  className="secondary-btn tone tone-slate"
                   disabled={currentLogPage >= logPageCount}
                   onClick={() => setLogPage(currentLogPage + 1)}
                 >
                   Next
+                  <Icon name="chevronRight" size={16} />
                 </button>
               </div>
             </>
@@ -839,7 +939,8 @@ export default function App() {
       {viewer && (
         <Modal title={viewer.title} onClose={() => setViewer(null)}>
           <div className="events-actions viewer-actions">
-            <a className="link-btn" href={viewer.url.replace("?stream=1", "")} download>
+            <a className="link-btn pill tone tone-green" href={viewer.url.replace("?stream=1", "")} download>
+              <Icon name="download" size={16} />
               Download original
             </a>
           </div>

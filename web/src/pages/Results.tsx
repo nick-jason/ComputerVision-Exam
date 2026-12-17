@@ -6,6 +6,7 @@ import {
   fetchAnalysisJobs,
 } from "../api";
 import { ConfirmDialog } from "../components/Modal";
+import { Icon } from "../components/Icon";
 import { JobDetail, STATUS_LABEL, StatusBadge, active, when } from "../components/JobDetail";
 import type { AnalysisJob } from "../types";
 
@@ -209,6 +210,7 @@ export default function Results() {
                 disabled={busy}
                 onClick={() => setDeleteTarget({ kind: "many" })}
               >
+                <Icon name="trash" size={16} />
                 {busy ? "Deleting…" : `Delete ${selectedIds.length} selected`}
               </button>
             )}
@@ -249,19 +251,22 @@ export default function Results() {
                   {active(job) && (
                     <button
                       type="button"
-                      className="link-btn delete-btn"
+                      className="link-btn tone tone-amber"
                       onClick={() => setCancelTarget(job)}
                     >
+                      <Icon name="ban" size={16} />
                       Cancel
                     </button>
                   )}
                   {!active(job) && (
                     <button
                       type="button"
-                      className="link-btn delete-btn"
+                      className="icon-btn danger"
+                      data-tooltip="Delete result"
+                      aria-label={`Delete ${job.filename}`}
                       onClick={() => setDeleteTarget({ kind: "one", job })}
                     >
-                      Delete
+                      <Icon name="trash" size={16} />
                     </button>
                   )}
                 </span>
