@@ -6,6 +6,7 @@ pipeline and is only called when no dedicated analysis pipeline was injected.
 
 from __future__ import annotations
 
+import shutil
 import sys
 import threading
 from contextlib import closing
@@ -159,6 +160,8 @@ def _restore_analysis_jobs(state: Any) -> None:
             "summary": r[6],
             "storage_path": str(r[7] or ""),
             "output_storage_path": str(r[8] or ""),
+            "has_output": bool(r[8] or r[7]),
+            "_output_local_path": str(state.owner_output_dir / str(r[7])) if r[7] else "",
             "created_at": iso(r[9]),
             "started_at": iso(r[10]) or None,
             "finished_at": iso(r[11]) or None,
@@ -215,6 +218,7 @@ def _run_analysis_job(state: Any, job: dict, load_pipeline: Callable[[], Any]) -
         Path(temp_path).with_name(f"{job['id']}-out.mp4") if temp_path else None
     )
     output_storage_path = ""
+    local_output_path = ""
     uploader = None
     lock_held = False
     try:
@@ -264,12 +268,29 @@ def _run_analysis_job(state: Any, job: dict, load_pipeline: Callable[[], Any]) -
             stem = Path(job.get("filename") or "video").stem or "video"
             output_storage_path = f"{job['username']}/outputs/{job['id']}/{stem}-annotated.mp4"
             if uploader.upload_file(output_path, output_storage_path):
-                update(output_storage_path=output_storage_path)
+                update(output_storage_path=output_storage_path, has_output=True)
             else:
                 print(f"[analysis] annotated output not retained (upload failed): {output_storage_path}", file=sys.stderr, flush=True)
                 output_storage_path = ""
             if job.get("_cancel_requested"):
                 raise AnalysisCancelled("cancelled by user")
+        if not output_storage_path and output_path is not None and Path(output_path).is_file():
+            # No Storage configured (or the upload failed): keep the
+            # annotated copy locally so Results can still play it. The
+            # relative path rides in the existing storage_path column.
+            try:
+                stem = Path(job.get("filename") or "video").stem or "video"
+                dest = state.owner_output_dir / "outputs" / job["id"] / f"{stem}-annotated.mp4"
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(output_path, dest)
+                local_output_path = str(dest)
+                update(
+                    _output_local_path=local_output_path,
+                    storage_path=dest.relative_to(state.owner_output_dir).as_posix(),
+                    has_output=True,
+                )
+            except Exception as exc:
+                print(f"[analysis] annotated output not retained locally: {exc}", file=sys.stderr, flush=True)
         update(status="done", progress=100, summary=summary, finished_at=_now_iso())
     except AnalysisCancelled:
         # Discard partial results (DB rows + retained output) on cancel.
@@ -284,6 +305,8 @@ def _run_analysis_job(state: Any, job: dict, load_pipeline: Callable[[], Any]) -
                 uploader.delete_objects([output_storage_path])
             except Exception as exc:
                 print(f"[analysis] retained-output cleanup failed: {exc}", file=sys.stderr, flush=True)
+        if local_output_path:
+            Path(local_output_path).unlink(missing_ok=True)
         update(status="cancelled", summary=None, error="", finished_at=_now_iso())
     except Exception as exc:
         import traceback

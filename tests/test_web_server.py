@@ -149,6 +149,48 @@ class TestEventsApi(unittest.TestCase):
             self.assertTrue(resp.headers["content-type"].startswith("video/mp4"))
             self.assertGreater(len(resp.content), 0)
 
+    def test_analysis_video_serves_locally_retained_output(self):
+        import cv2
+        import numpy as np
+
+        job_id = "44444444-4444-4444-4444-444444444444"
+        out_dir = self.owner_dir / "outputs" / job_id
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / "clip-annotated.mp4"
+        writer = cv2.VideoWriter(
+            str(out_path), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64)
+        )
+        self.assertTrue(writer.isOpened())
+        for _ in range(3):
+            writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
+        writer.release()
+
+        state = self.app.state.lcv
+        state.jobs[job_id] = {
+            "id": job_id,
+            "username": "owner",
+            "filename": "clip.mp4",
+            "status": "done",
+            "progress": 100,
+            "error": "",
+            "summary": {"frames_processed": 10, "duration_s": 1.0, "by_behavior": {}},
+            "storage_path": f"outputs/{job_id}/clip-annotated.mp4",
+            "output_storage_path": "",
+            "_output_local_path": str(out_path),
+            "has_output": True,
+            "events": [],
+            "created_at": "2026-12-09T11:00:00",
+            "started_at": None,
+            "finished_at": "2026-12-09T11:00:05",
+        }
+        with TestClient(self.app) as client:
+            login = client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            self.assertEqual(login.status_code, 200)
+            resp = client.get(f"/api/analysis/{job_id}/video")
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertTrue(resp.headers["content-type"].startswith("video/mp4"))
+            self.assertGreater(len(resp.content), 0)
+
     def test_owner_can_delete_single_event(self):
         with TestClient(self.app) as client:
             login = client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
@@ -245,14 +287,19 @@ class TestEventsApi(unittest.TestCase):
             self.assertEqual(job["status"], "done", job.get("error"))
             self.assertEqual(job["summary"]["frames_processed"], 10)
             self.assertEqual(job["username"], "owner")
-            # Process-and-discard: temporary upload and annotated output
-            # staging are gone afterwards (no Storage configured here).
+            # Raw upload and staging copies are gone afterwards, but the
+            # annotated output is retained (locally here, no Storage
+            # configured) so the Results page can play it as a video.
             time.sleep(0.3)
             staged = Path(tempfile.gettempdir()) / "lcv-analysis" / f"{job['id']}.mp4"
             self.assertFalse(staged.exists())
             staged_out = Path(tempfile.gettempdir()) / "lcv-analysis" / f"{job['id']}-out.mp4"
             self.assertFalse(staged_out.exists())
-            self.assertEqual(client.get(f"/api/analysis/{job['id']}/video").status_code, 404)
+            self.assertTrue(job.get("has_output"))
+            video = client.get(f"/api/analysis/{job['id']}/video")
+            self.assertEqual(video.status_code, 200, video.text)
+            self.assertTrue(video.headers["content-type"].startswith("video/mp4"))
+            self.assertGreater(len(video.content), 0)
 
     def test_showcase_can_upload_but_jobs_are_isolated(self):
         with TestClient(self.app) as client:
@@ -535,6 +582,7 @@ class TestAnalysisRestore(unittest.TestCase):
             self.assertEqual(detail["status"], "done")
             self.assertEqual(detail["filename"], "clip.mp4")
             self.assertEqual(detail["summary"]["frames_processed"], 10)
+            self.assertTrue(detail.get("has_output"))
             self.assertEqual(len(detail["events"]), 1)
             event = detail["events"][0]
             self.assertEqual(event["behavior"], "phone_use")

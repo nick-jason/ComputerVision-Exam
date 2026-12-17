@@ -147,6 +147,8 @@ class FrameService:
             and bool(alerts_cfg.get("discord", False)),
         )
         self._phone_boxes: list = []
+        self._last_overlay: tuple = ([], {})  # (poses, annotations) of the newest result
+        self._frames_from_submit = False
         self._latest_frame: Optional[np.ndarray] = None
         self._latest_shape: tuple[int, int] = (640, 480)
         self._seq_counter = itertools.count(1)
@@ -205,7 +207,21 @@ class FrameService:
         self._latest_frame = frame
         self._latest_shape = (int(frame.shape[1]), int(frame.shape[0]))
         submitter(frame_seq, frame, submitted_at=frame_time)
+        self._record_submitted(frame, frame_time)
         return frame_seq
+
+    def _record_submitted(self, frame: np.ndarray, frame_time: float) -> None:
+        """Put every received frame in the clip buffer, drawn with the latest
+        result, so clips run at the camera rate instead of the (much lower)
+        inference rate. Boxes lag the person by up to one inference."""
+        if not (self.record_enabled and self.recorder.enabled):
+            return
+        self._frames_from_submit = True
+        detections, annotations = self._last_overlay
+        record_frame = frame.copy()
+        draw_pose(record_frame, detections, kpt_conf=self.kpt_conf, annotations=annotations)
+        draw_phone_boxes(record_frame, self._phone_boxes)
+        self.recorder.add_frame(record_frame, frame_time)
 
     def poll_result(self, after_seq: int = -1):
         """Latest completed result *from this session* with seq > after_seq."""
@@ -259,6 +275,7 @@ class FrameService:
                 except Exception as exc:
                     print(f"[web] finished-event callback failed: {exc}", file=sys.stderr, flush=True)
 
+        self._last_overlay = (result.poses, annotations)
         if self.record_enabled and frame is not None:
             self._record(
                 result.poses, frame, result.submitted_at, started, finished, annotations
@@ -319,7 +336,8 @@ class FrameService:
             annotations=annotations,
         )
         draw_phone_boxes(record_frame, self._phone_boxes)
-        self.recorder.add_frame(record_frame, frame_time)
+        if not self._frames_from_submit:
+            self.recorder.add_frame(record_frame, frame_time)
         for event in started:
             if self.save_snapshots:
                 event.snapshot_path = self.recorder.save_snapshot(

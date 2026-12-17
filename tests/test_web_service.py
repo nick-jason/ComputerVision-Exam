@@ -103,6 +103,20 @@ class TestFrameService(unittest.TestCase):
         self.assertEqual(len(payload["people"]), 1)
         self.assertEqual(payload["dropped"], 0)
 
+    def test_every_submitted_frame_reaches_the_clip_buffer(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = FrameService(
+                FakeAsyncPipeline(), thresholds={}, record_enabled=True, output_dir=tmp
+            )
+            for i in range(5):
+                service.submit(self.frame, now_perf=100.0 + i * 0.1)
+            # Only one result was ever applied, yet all five frames are buffered.
+            service.apply_result(service.poll_result(-1))
+            self.assertEqual(len(service.recorder._ring), 5)
+            service.close()
+
     def test_showcase_mode_persists_nothing(self):
         # record_enabled=False (showcase): recorder/logger stay inert and
         # no output directory is created by processing a frame.

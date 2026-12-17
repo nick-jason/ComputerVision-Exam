@@ -1,3 +1,21 @@
+"""Hosted web version -- FastAPI server (see the saved website plan).
+
+Run (in the venv, after `pip install -r requirements-web.txt`):
+
+    python server.py                      # http://127.0.0.1:8000
+    python server.py --host 0.0.0.0 --port 8000
+
+Two seeded accounts only (`owner` / `showcase`, passwords from .env -- see
+.env.example). The browser sends JPEG frames over an authenticated
+WebSocket; this server runs the existing pipeline/behaviors and returns
+JSON per frame. The owner account records events/clips under
+``events/owner/``; showcase is live-only.
+
+If ``web/dist`` exists (after `npm run build` in web/), it is served from
+the same origin; otherwise use the Vite dev server (`npm run dev` in web/),
+which proxies /api and /ws to this server.
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -129,8 +147,7 @@ def _transcode_response(source: str, filename: str) -> Optional[StreamingRespons
         return None
     proc = subprocess.Popen(
         _ffmpeg_transcode_command(ffmpeg, source, encoder),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )
     if proc.stdout is None:
         return None
@@ -924,7 +941,8 @@ def create_app(
                 raise HTTPException(status_code=404, detail="job not found")
             if job["status"] in ("queued", "processing"):
                 raise HTTPException(status_code=409, detail="cancel the analysis before deleting it")
-            storage_keys = [k for k in (job.get("output_storage_path"), job.get("storage_path")) if k]
+            storage_keys = [k for k in (job.get("output_storage_path"),) if k]
+            local_output_path = job.get("_output_local_path", "")
         if state.database_url:
             try:
                 _db_delete_job_events(state, job_id, user.username)
@@ -940,6 +958,8 @@ def create_app(
                 ).delete_objects(storage_keys)
             except Exception as exc:
                 print(f"[analysis] storage cleanup failed for {job_id}: {exc}", file=sys.stderr, flush=True)
+        if local_output_path:
+            Path(local_output_path).unlink(missing_ok=True)
         with state.jobs_lock:
             state.jobs.pop(job_id, None)
         return {"ok": True, "id": job_id}
@@ -950,10 +970,18 @@ def create_app(
         with state.jobs_lock:
             job = state.jobs.get(job_id)
             storage_path = job.get("output_storage_path", "") if job else ""
+            local_path = job.get("_output_local_path", "") if job else ""
             username = job["username"] if job else None
         if job is None or username != user.username:
             raise HTTPException(status_code=404, detail="job not found")
         if not storage_path or not (state.supabase_url and state.service_role_key):
+            # Copy kept on this machine (no Storage, or the upload failed).
+            if local_path and Path(local_path).is_file():
+                if request.query_params.get("stream") == "1":
+                    streamed = _transcode_response(local_path, Path(local_path).name)
+                    if streamed is not None:
+                        return streamed
+                return FileResponse(local_path)
             raise HTTPException(
                 status_code=404, detail="annotated output video is not available for this job"
             )
