@@ -9,6 +9,7 @@ import { ThemeToggle } from "./components/ThemeToggle";
 import { Icon } from "./components/Icon";
 import { ConfidenceMeter } from "./components/ConfidenceMeter";
 import { HeaderFilter } from "./components/HeaderFilter";
+import { TooltipLayer } from "./components/TooltipLayer";
 import { TimeFilter } from "./components/TimeFilter";
 import { TIME_FILTER_ALL, inTimeRange, timeBounds, type TimeFilterValue, type TimeSort } from "./lib/timeFilter";
 import { useLiveSession } from "./hooks/useLiveSession";
@@ -548,6 +549,7 @@ export default function App() {
 
   return (
     <div className={shellClass}>
+      <TooltipLayer />
       <header className="app-header">
         <div className="header-left">
           <button
