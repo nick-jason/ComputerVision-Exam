@@ -9,6 +9,8 @@ import { ThemeToggle } from "./components/ThemeToggle";
 import { Icon } from "./components/Icon";
 import { ConfidenceMeter } from "./components/ConfidenceMeter";
 import { HeaderFilter } from "./components/HeaderFilter";
+import { TimeFilter } from "./components/TimeFilter";
+import { TIME_FILTER_ALL, inTimeRange, timeBounds, type TimeFilterValue, type TimeSort } from "./lib/timeFilter";
 import { useLiveSession } from "./hooks/useLiveSession";
 import { useTheme } from "./lib/theme";
 import type { EventRow, User } from "./types";
@@ -128,6 +130,8 @@ export default function App() {
   const [page, setPage] = useState<Page>(pageFromHash);
   const [allEvents, setAllEvents] = useState<EventRow[]>([]);
   const [behaviorFilter, setBehaviorFilter] = useState("all");
+  const [timeFilter, setTimeFilter] = useState<TimeFilterValue>(TIME_FILTER_ALL);
+  const [timeSort, setTimeSort] = useState<TimeSort>("newest");
   const [logPage, setLogPage] = useState(1);
   const [deleteTarget, setDeleteTarget] = useState<EventRow | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -387,10 +391,17 @@ export default function App() {
     for (const e of allEvents) counts[e.behavior] = (counts[e.behavior] ?? 0) + 1;
     return counts;
   }, [allEvents]);
-  const filteredEvents = useMemo(
+  const behaviorFiltered = useMemo(
     () => (behaviorFilter === "all" ? allEvents : allEvents.filter((row) => row.behavior === behaviorFilter)),
     [allEvents, behaviorFilter],
   );
+  // allEvents refreshes every few seconds, so relative ranges ("last hour") stay current.
+  const filteredEvents = useMemo(() => {
+    const bounds = timeBounds(timeFilter, Date.now());
+    const rows = behaviorFiltered.filter((row) => inTimeRange(row.timestamp, bounds));
+    const ms = (ts: string) => new Date(ts).getTime() || 0;
+    return rows.sort((a, b) => (timeSort === "newest" ? ms(b.timestamp) - ms(a.timestamp) : ms(a.timestamp) - ms(b.timestamp)));
+  }, [behaviorFiltered, timeFilter, timeSort]);
   const logPageCount = Math.max(1, Math.ceil(filteredEvents.length / LOG_PAGE_SIZE));
   const currentLogPage = Math.min(logPage, logPageCount); // deletes can shrink the list under us
   // Up to 5 page numbers centred on the current page (admission-sokrates-v3 style).
@@ -917,7 +928,21 @@ export default function App() {
                           }}
                         />
                       </th>
-                      <th>Time</th>
+                      <th className="th-filter">
+                        <TimeFilter
+                          value={timeFilter}
+                          onChange={(v) => {
+                            setTimeFilter(v);
+                            setLogPage(1);
+                          }}
+                          sort={timeSort}
+                          onSortChange={(v) => {
+                            setTimeSort(v);
+                            setLogPage(1);
+                          }}
+                          timestamps={behaviorFiltered.map((e) => e.timestamp)}
+                        />
+                      </th>
                       <th className="th-filter">
                         <HeaderFilter
                           label="Behavior"
@@ -942,7 +967,7 @@ export default function App() {
                     {filteredEvents.length === 0 && (
                       <tr>
                         <td colSpan={8} className="log-empty">
-                          No events for this behavior.
+                          No events match these filters.
                         </td>
                       </tr>
                     )}

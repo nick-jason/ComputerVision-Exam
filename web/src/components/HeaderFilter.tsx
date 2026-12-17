@@ -20,32 +20,21 @@ interface Props {
 }
 
 /**
- * Table-header filter: the column title is the trigger, the menu is portalled
- * to <body> with fixed positioning so the scrolling table wrapper can't clip it.
+ * Shared behaviour for table-header popovers: the menu is portalled to <body>
+ * with fixed positioning (so the scrolling table wrapper can't clip it) and
+ * closes on outside click, resize, or page scroll.
  */
-export function HeaderFilter({ label, allLabel, allCount, value, options, onChange }: Props) {
+export function useHeaderPopover(menuWidth: number) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 0, left: 0 });
-  const [activeIdx, setActiveIdx] = useState(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const rows: HeaderFilterOption[] = [{ value: "all", label: allLabel, count: allCount }, ...options];
-  const selected = options.find((o) => o.value === value);
-
-  const place = () => {
-    const r = triggerRef.current?.getBoundingClientRect();
-    if (!r) return;
-    const width = 240;
-    setPos({ top: r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)) });
-  };
-
   useLayoutEffect(() => {
     if (!open) return;
-    place();
-    setActiveIdx(Math.max(0, rows.findIndex((o) => o.value === value)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
+    const r = triggerRef.current?.getBoundingClientRect();
+    if (r) setPos({ top: r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - menuWidth - 8)) });
+  }, [open, menuWidth]);
 
   useEffect(() => {
     if (!open) return;
@@ -66,6 +55,22 @@ export function HeaderFilter({ label, allLabel, allCount, value, options, onChan
       window.removeEventListener("resize", close);
       window.removeEventListener("scroll", onScroll, true);
     };
+  }, [open]);
+
+  return { open, setOpen, pos, triggerRef, menuRef };
+}
+
+/** Table-header filter: the column title is the trigger for a single-choice menu. */
+export function HeaderFilter({ label, allLabel, allCount, value, options, onChange }: Props) {
+  const { open, setOpen, pos, triggerRef, menuRef } = useHeaderPopover(240);
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  const rows: HeaderFilterOption[] = [{ value: "all", label: allLabel, count: allCount }, ...options];
+  const selected = options.find((o) => o.value === value);
+
+  useLayoutEffect(() => {
+    if (open) setActiveIdx(Math.max(0, rows.findIndex((o) => o.value === value)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const choose = (v: string, fromKeyboard = false) => {

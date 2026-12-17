@@ -1457,11 +1457,36 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
 .log-toolbar input, .log-toolbar select { min-width: 220px; }
 
 .log-table-wrap {
+  --log-head-h: 46px;
+  --sb-thumb: color-mix(in srgb, var(--muted) 45%, transparent);
+  --sb-thumb-hover: color-mix(in srgb, var(--muted) 75%, transparent);
   max-height: 65vh;
   overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--border);
   border-radius: var(--r);
   background: var(--surface);
+}
+/* Slim, theme-aware scrollbar (Chrome/Edge/Safari): no arrow buttons, a pill
+   thumb inset from the edge, and a track that starts below the sticky header. */
+.log-table-wrap::-webkit-scrollbar { width: 12px; height: 12px; }
+.log-table-wrap::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.log-table-wrap::-webkit-scrollbar-track { background: transparent; }
+.log-table-wrap::-webkit-scrollbar-track:vertical { margin-top: var(--log-head-h); margin-bottom: 4px; }
+.log-table-wrap::-webkit-scrollbar-track:horizontal { margin: 0 4px; }
+.log-table-wrap::-webkit-scrollbar-thumb {
+  border: 3px solid transparent; /* inset the pill from the edges */
+  border-radius: 999px;
+  background: var(--sb-thumb) padding-box;
+  min-height: 40px;
+}
+.log-table-wrap::-webkit-scrollbar-thumb:hover { background: var(--sb-thumb-hover) padding-box; }
+.log-table-wrap::-webkit-scrollbar-thumb:active { background: var(--accent) padding-box; }
+.log-table-wrap::-webkit-scrollbar-corner { background: transparent; }
+/* Firefox (no ::-webkit-scrollbar): use the standard properties instead.
+   Kept out of Chromium on purpose — setting them there disables the rules above. */
+@supports not selector(::-webkit-scrollbar) {
+  .log-table-wrap { scrollbar-width: thin; scrollbar-color: var(--sb-thumb) transparent; }
 }
 .log-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .log-table th, .log-table td { text-align: left; padding: 10px 18px; white-space: nowrap; vertical-align: middle; }
@@ -1486,6 +1511,10 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
   position: sticky;
   top: 0;
   z-index: 1;
+  height: var(--log-head-h);
+  padding-top: 0;
+  padding-bottom: 0;
+  box-sizing: border-box;
   background: var(--surface-2);
   color: var(--muted);
   font-size: 0.74rem;
@@ -1521,7 +1550,10 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
   outline: none;
   cursor: pointer;
 }
-.log-table button.hf-trigger > span { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+/* Never spill into the next column: shrink the label and end it with "…". */
+.log-table button.hf-trigger { max-width: 100%; }
+.log-table button.hf-trigger > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.log-table button.hf-trigger > .icon, .log-table button.hf-trigger > .hf-sort-hint { flex: none; }
 .log-table button.hf-trigger .icon { transition: transform var(--dur) var(--ease); }
 .log-table button.hf-trigger:hover:not(:disabled) .icon { transform: none; }
 .log-table button.hf-trigger:hover:not(:disabled),
@@ -1593,6 +1625,74 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
 }
 .hf-option.is-active .hf-count { background: var(--surface-3); }
 .hf-option.is-selected .hf-count { background: var(--accent-soft); color: var(--accent); }
+/* Time filter menu */
+.log-table button.hf-trigger .hf-sort-hint { font-size: 0.95em; line-height: 1; }
+.tf-menu { width: 300px; max-height: min(560px, 80vh); }
+.tf-menu .hf-menu-title:not(:first-child) { margin-top: 6px; border-top: 1px solid var(--border); padding-top: 12px; }
+.tf-menu .hf-option.is-all { margin-bottom: 0; }
+.tf-menu .hf-option.is-all::after { display: none; }
+/* menu rows are real buttons here: undo the global button look */
+.tf-menu button.hf-option,
+.tf-menu button.hf-option:hover:not(:disabled),
+.tf-menu button.hf-option:active:not(:disabled) {
+  width: 100%;
+  min-height: 0;
+  justify-content: flex-start;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  text-align: left;
+  box-shadow: none;
+  transform: none;
+}
+.tf-menu button.hf-option:hover:not(:disabled),
+.tf-menu button.hf-option:focus-visible { background: var(--surface-2); outline: none; }
+.tf-menu button.hf-option.is-selected { color: var(--accent); font-weight: 600; }
+.tf-menu button.hf-option .icon { transform: none; }
+.tf-menu button.hf-option:hover .hf-count { background: var(--surface-3); }
+
+.tf-seg {
+  display: flex;
+  gap: 2px;
+  margin: 0 4px 6px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.tf-seg button,
+.tf-seg button:hover:not(:disabled),
+.tf-seg button:active:not(:disabled) {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-2);
+  font-size: 0.82rem;
+  font-weight: 600;
+  box-shadow: none;
+  transform: none;
+}
+.tf-seg button:hover:not(:disabled) { color: var(--text); }
+.tf-seg button.is-on,
+.tf-seg button.is-on:hover:not(:disabled) { background: var(--surface); color: var(--accent); box-shadow: 0 1px 2px rgba(22, 33, 43, 0.12); }
+
+.tf-custom { display: flex; flex-direction: column; gap: 8px; padding: 0 4px 4px; }
+.tf-custom .hf-menu-title { margin-left: -4px; margin-right: -4px; }
+.tf-custom label { display: grid; grid-template-columns: 40px 1fr; align-items: center; gap: 8px; font-size: 0.8rem; font-weight: 600; color: var(--text-2); }
+.tf-custom input { min-width: 0; padding: 6px 8px; font-size: 0.85rem; }
+.tf-error { margin: 0; color: var(--danger-text); font-size: 0.78rem; }
+.tf-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 2px; }
+.tf-actions button { min-height: 0; padding: 7px 12px; font-size: 0.82rem; }
+.tf-actions .tf-clear,
+.tf-actions .tf-clear:hover:not(:disabled) { background: none; color: var(--text-2); border: 1px solid var(--border); box-shadow: none; transform: none; }
+.tf-actions .tf-clear:hover:not(:disabled) { color: var(--text); background: var(--surface-2); }
+
 .log-table td.log-empty { padding: 28px 14px; text-align: center; color: var(--muted); white-space: normal; }
 
 .log-table tbody tr { border-top: 1px solid var(--border); transition: background var(--dur) var(--ease); }
