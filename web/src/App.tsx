@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
-import { clearEvents, deleteEvent, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin, streamFileUrl } from "./api";
+import { clearEvents, deleteEvent, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin } from "./api";
 import { behaviorLabel } from "./lib/behaviors";
 import Analysis from "./pages/Analysis";
 import Results from "./pages/Results";
@@ -211,7 +211,7 @@ export default function App() {
   }
 
   function openClip(row: EventRow): void {
-    const url = streamFileUrl(row.clip_url);
+    const url = fileUrl(row.clip_url);
     if (url) {
       setViewer({ kind: "video", url, title: `Clip · ${behaviorLabel(row.behavior)} · ${row.timestamp.replace("T", " ")}` });
     }
@@ -846,7 +846,17 @@ export default function App() {
           {viewer.kind === "image" ? (
             <img src={viewer.url} alt={viewer.title} />
           ) : (
-            <video src={viewer.url} controls autoPlay />
+            // New clips are H.264 and play directly. Older ones fail to
+            // decode, so retry through the server's converting stream.
+            <video
+              key={viewer.url}
+              src={viewer.url}
+              controls
+              autoPlay
+              onError={() => {
+                if (!viewer.url.includes("?stream=1")) setViewer({ ...viewer, url: `${viewer.url}?stream=1` });
+              }}
+            />
           )}
         </Modal>
       )}
