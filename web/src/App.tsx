@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { FormEvent } from "react";
-import { clearEvents, deleteEvent, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin } from "./api";
+import { analysisVideoUrl, clearEvents, deleteEvent, fetchAnalysisJobs, fetchEvents,fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin } from "./api";
 import { behaviorLabel } from "./lib/behaviors";
 import Analysis from "./pages/Analysis";
 import Results from "./pages/Results";
@@ -8,7 +8,7 @@ import { ConfirmDialog, Modal } from "./components/Modal";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { useLiveSession } from "./hooks/useLiveSession";
 import { useTheme } from "./lib/theme";
-import type { EventRow, User } from "./types";
+import type { AnalysisJob, EventRow, User } from "./types";
 
 const LOG_PAGE_SIZE = 25;
 const SIDEBAR_EVENTS = 8;
@@ -96,6 +96,7 @@ export default function App() {
   const [eventsMsg, setEventsMsg] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(pageFromHash);
   const [allEvents, setAllEvents] = useState<EventRow[]>([]);
+  const [jobs, setJobs] = useState<AnalysisJob[]>([]);
   const [logSearch, setLogSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [behaviorFilter, setBehaviorFilter] = useState("all");
@@ -218,6 +219,7 @@ export default function App() {
   }
 
   async function loadAllEvents(silent = false): Promise<void> {
+    fetchAnalysisJobs().then(setJobs).catch(() => undefined);
     try {
       setAllEvents(await fetchEvents(500));
       if (!silent) setEventsMsg(null);
@@ -797,6 +799,44 @@ export default function App() {
                 >
                   Next
                 </button>
+              </div>
+            </>
+          )}
+          {jobs.some((job) => job.output_storage_path && job.status === "done") && (
+            <>
+              <h3>Analyzed videos</h3>
+              <div className="log-table-wrap">
+                <table className="log-table">
+                  <thead>
+                    <tr>
+                      <th>Uploaded</th>
+                      <th>File</th>
+                      <th>Events</th>
+                      <th>Media</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {jobs
+                      .filter((job) => job.output_storage_path && job.status === "done")
+                      .map((job) => (
+                        <tr key={job.id}>
+                          <td className="log-time">{job.created_at ? new Date(job.created_at).toLocaleString() : "—"}</td>
+                          <td>{job.filename}</td>
+                          <td>{Object.values(job.summary?.by_behavior ?? {}).reduce((sum, b) => sum + b.count, 0)}</td>
+                          <td className="event-links">
+                            <button
+                              type="button"
+                              className="link-btn"
+                              // Direct first; the player retries converted if it cannot decode.
+                              onClick={() => setViewer({ kind: "video", url: analysisVideoUrl(job.id).replace("?stream=1", ""), title: `Analyzed video · ${job.filename}` })}
+                            >
+                              ▶ video
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
               </div>
             </>
           )}
