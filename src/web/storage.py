@@ -12,9 +12,25 @@ import mimetypes
 import queue
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import quote
+
+
+_SIGNED_CACHE: dict = {}  # -> (reuse until, signed url)
+_SIGN_SESSION = None
+
+
+def _sign_post() -> Callable:
+    """POST over one kept-alive connection: a new TLS handshake per playback
+    link made every clip slow to start."""
+    global _SIGN_SESSION
+    if _SIGN_SESSION is None:
+        import requests
+
+        _SIGN_SESSION = requests.Session()
+    return _SIGN_SESSION.post
 
 
 def storage_key_for_local_path(path: str | Path, owner: str = "owner") -> str:
@@ -94,11 +110,11 @@ class SupabaseStorageUploader:
     def signed_url(self, storage_key: str, expires_in: int = 3600) -> Optional[str]:
         """Short-lived signed URL for a private object (playback redirect)."""
         url = f"{self.base_url}/storage/v1/object/sign/{self.bucket}/{quote(storage_key, safe='/')}"
-        post = self._http_post
-        if post is None:
-            import requests
-
-            post = requests.post
+        cache_key = (url, int(expires_in), self._http_post)
+        cached = _SIGNED_CACHE.get(cache_key)
+        if cached is not None and time.monotonic() < cached[0]:
+            return cached[1]
+        post = self._http_post or _sign_post()
         try:
             response = post(
                 url,
@@ -123,6 +139,8 @@ class SupabaseStorageUploader:
         if signed.startswith("/"):
             prefix = "" if signed.startswith("/storage/") else "/storage/v1"
             signed = f"{self.base_url}{prefix}{signed}"
+        # Reused for half its lifetime, so a handed-out link never expires mid-play.
+        _SIGNED_CACHE[cache_key] = (time.monotonic() + expires_in / 2, signed)
         return signed
 
     def delete_objects(self, storage_keys: list[str]) -> bool:

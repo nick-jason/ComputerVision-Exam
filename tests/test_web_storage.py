@@ -69,6 +69,17 @@ class TestUploader(unittest.TestCase):
         self.assertFalse(uploader.upload_file(Path(self._tmp.name) / "nope.jpg", "owner/snapshots/nope.jpg"))
 
 
+    def test_signed_url_is_reused(self):
+        calls = []
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            calls.append(url)
+            return SimpleNamespace(status_code=200, json=lambda: {"signedURL": "/object/x?token=1"})
+
+        uploader = SupabaseStorageUploader("https://proj.supabase.co", "k", "b", http_post=fake_post)
+        self.assertEqual(uploader.signed_url("owner/a.mp4"), uploader.signed_url("owner/a.mp4"))
+        self.assertEqual(len(calls), 1)
+
     def test_signed_url_makes_relative_absolute(self):
         def fake_post(url, headers=None, json=None, timeout=None):
             return SimpleNamespace(
