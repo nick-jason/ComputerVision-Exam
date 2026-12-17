@@ -415,7 +415,7 @@ h2 { font-size: 1.05rem; }
   min-height: 0;
   margin: 2px 6px;
   padding: 9px 12px;
-  border-radius: 12px;
+  border-radius: 10px;
   border: 0;
   background: transparent;
   color: var(--menu-text);
@@ -425,16 +425,23 @@ h2 { font-size: 1.05rem; }
   transition: background 0.18s ease, color 0.2s ease, transform 0.2s var(--spring);
 }
 .context-menu-item svg { flex: none; color: var(--menu-icon); transition: color 0.2s ease, transform 0.25s var(--spring); }
-.context-menu-item:hover:not(:disabled) {
+/* Flat menu-row hover: no lift, slide or button shadow (the generic
+   button:hover rule would otherwise add a glow and offset the pill). */
+.context-menu-item:hover:not(:disabled),
+.context-menu-item:active:not(:disabled) {
   background: var(--menu-hover);
   color: var(--header-accent);
-  transform: translateX(3px);
+  box-shadow: none;
+  transform: none;
 }
-.context-menu-item:hover:not(:disabled) svg { color: var(--header-accent); transform: scale(1.1); }
-.context-menu-item:active:not(:disabled) { transform: translateX(3px) scale(0.97); }
+.context-menu-item:hover:not(:disabled) svg { color: var(--header-accent); transform: none; }
+.context-menu-item:active:not(:disabled) { filter: brightness(0.97); }
+.context-menu-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .context-menu-item.danger:hover:not(:disabled),
 .context-menu-item.danger:hover:not(:disabled) svg { color: var(--danger-text); }
-.context-menu-item.danger:hover:not(:disabled) { background: var(--danger-soft); }
+.context-menu-item.danger:hover:not(:disabled),
+.context-menu-item.danger:active:not(:disabled) { background: var(--danger-soft); }
+.context-menu-item.danger:focus-visible { outline-color: var(--danger); }
 
 @keyframes menu-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } }
 
@@ -1264,7 +1271,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .events-panel {
   margin-top: 24px;
   background: var(--surface);
-  border: 1px solid var(--border);
+  border: 0;
   border-radius: var(--r-lg);
   padding: 18px;
   box-shadow: var(--shadow);
