@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { clearEvents, deleteEvent, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin, streamFileUrl } from "./api";
+import { deleteEvent, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin, streamFileUrl } from "./api";
 import { behaviorLabel } from "./lib/behaviors";
 import Analysis from "./pages/Analysis";
 import Results from "./pages/Results";
@@ -8,6 +8,7 @@ import { ConfirmDialog, Modal } from "./components/Modal";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { Icon } from "./components/Icon";
 import { ConfidenceMeter } from "./components/ConfidenceMeter";
+import { HeaderFilter } from "./components/HeaderFilter";
 import { useLiveSession } from "./hooks/useLiveSession";
 import { useTheme } from "./lib/theme";
 import type { EventRow, User } from "./types";
@@ -22,6 +23,16 @@ function formatEventTime(ts: string): string {
   const date = d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
   const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
   return `${date}, ${time}`;
+}
+
+/** Event-log time cell: local date + time, no microseconds or UTC offset. */
+function formatLogTime(ts: string): { date: string; time: string } {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return { date: "", time: ts.replace("T", " ") };
+  return {
+    date: d.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" }),
+    time: d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }),
+  };
 }
 
 /** Events younger than this get the pulsing NEW chip in the sidebar roster. */
@@ -116,12 +127,12 @@ export default function App() {
   const [eventsMsg, setEventsMsg] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(pageFromHash);
   const [allEvents, setAllEvents] = useState<EventRow[]>([]);
-  const [logSearch, setLogSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [behaviorFilter, setBehaviorFilter] = useState("all");
   const [logPage, setLogPage] = useState(1);
   const [deleteTarget, setDeleteTarget] = useState<EventRow | null>(null);
-  const [clearLogOpen, setClearLogOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [viewer, setViewer] = useState<{ kind: "image" | "video"; url: string; title: string; key?: string } | null>(null);
   const [navCollapsed, setNavCollapsed] = useState<boolean>(() => {
     try {
@@ -238,12 +249,6 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, page]);
 
-  // Debounce the log search so typing does not refilter on every keystroke.
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedSearch(logSearch), 250);
-    return () => window.clearTimeout(timer);
-  }, [logSearch]);
-
   async function loadEvents(silent = false): Promise<void> {
     try {
       setEvents(await fetchEvents(30));
@@ -258,14 +263,14 @@ export default function App() {
   function openSnapshot(row: EventRow): void {
     const url = fileUrl(row.snapshot_url);
     if (url) {
-      setViewer({ kind: "image", url, key: eventKey(row), title: `Snapshot · ${behaviorLabel(row.behavior)} · ${row.timestamp.replace("T", " ")}` });
+      setViewer({ kind: "image", url, key: eventKey(row), title: `Snapshot · ${behaviorLabel(row.behavior)} · ${formatEventTime(row.timestamp)}` });
     }
   }
 
   function openClip(row: EventRow): void {
     const url = streamFileUrl(row.clip_url);
     if (url) {
-      setViewer({ kind: "video", url, key: eventKey(row), title: `Clip · ${behaviorLabel(row.behavior)} · ${row.timestamp.replace("T", " ")}` });
+      setViewer({ kind: "video", url, key: eventKey(row), title: `Clip · ${behaviorLabel(row.behavior)} · ${formatEventTime(row.timestamp)}` });
     }
   }
 
@@ -280,15 +285,21 @@ export default function App() {
     }
   }
 
-  async function doClearOwnerLog(): Promise<void> {
-    try {
-      await clearEvents();
-      setEvents([]);
-      setAllEvents([]);
-      setEventsMsg(null);
-    } catch (err) {
-      setEventsMsg(err instanceof Error ? err.message : "Could not clear the log");
+  async function doDeleteSelected(ids: string[]): Promise<void> {
+    setBulkDeleting(true);
+    const deleted = new Set<string>();
+    let failed = 0;
+    // No bulk endpoint: delete a few at a time so a big selection doesn't flood the server.
+    for (let i = 0; i < ids.length; i += 5) {
+      const batch = ids.slice(i, i + 5);
+      const results = await Promise.allSettled(batch.map((id) => deleteEvent(id)));
+      results.forEach((r, j) => (r.status === "fulfilled" ? deleted.add(batch[j]) : (failed += 1)));
     }
+    setEvents((prev) => prev.filter((e) => !e.id || !deleted.has(e.id)));
+    setAllEvents((prev) => prev.filter((e) => !e.id || !deleted.has(e.id)));
+    setSelectedIds((prev) => new Set([...prev].filter((id) => !deleted.has(id))));
+    setEventsMsg(failed ? `Could not delete ${failed} of ${ids.length} selected events.` : null);
+    setBulkDeleting(false);
   }
 
   async function doDeleteOne(row: EventRow): Promise<void> {
@@ -362,21 +373,36 @@ export default function App() {
     () => Array.from(new Set(allEvents.map((e) => e.behavior))).sort(),
     [allEvents],
   );
-  const filteredEvents = useMemo(() => {
-    const needle = debouncedSearch.trim().toLowerCase();
-    return allEvents.filter((row) => {
-      if (behaviorFilter !== "all" && row.behavior !== behaviorFilter) return false;
-      if (!needle) return true;
-      const haystack = `${row.timestamp} ${row.behavior} #${row.track_id}`.toLowerCase();
-      return haystack.includes(needle);
+  // Drop selections for events that disappeared (deleted elsewhere / polling).
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const alive = new Set(allEvents.map((e) => e.id).filter(Boolean) as string[]);
+      const next = new Set([...prev].filter((id) => alive.has(id)));
+      return next.size === prev.size ? prev : next;
     });
-  }, [allEvents, debouncedSearch, behaviorFilter]);
+  }, [allEvents]);
+  const behaviorCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const e of allEvents) counts[e.behavior] = (counts[e.behavior] ?? 0) + 1;
+    return counts;
+  }, [allEvents]);
+  const filteredEvents = useMemo(
+    () => (behaviorFilter === "all" ? allEvents : allEvents.filter((row) => row.behavior === behaviorFilter)),
+    [allEvents, behaviorFilter],
+  );
   const logPageCount = Math.max(1, Math.ceil(filteredEvents.length / LOG_PAGE_SIZE));
   const currentLogPage = Math.min(logPage, logPageCount); // deletes can shrink the list under us
+  // Up to 5 page numbers centred on the current page (admission-sokrates-v3 style).
+  const logPageWindowEnd = Math.min(logPageCount, Math.max(1, currentLogPage - 2) + 4);
+  const logPageWindowStart = Math.max(1, logPageWindowEnd - 4);
+  const logPageWindow = Array.from({ length: logPageWindowEnd - logPageWindowStart + 1 }, (_, i) => logPageWindowStart + i);
   const visibleEvents = filteredEvents.slice(
     (currentLogPage - 1) * LOG_PAGE_SIZE,
     currentLogPage * LOG_PAGE_SIZE,
   );
+  const pageSelectableIds = visibleEvents.map((e) => e.id).filter(Boolean) as string[];
+  const pageSelectedCount = pageSelectableIds.filter((id) => selectedIds.has(id)).length;
 
   if (!authChecked) {
     return (
@@ -845,65 +871,66 @@ export default function App() {
           <div className="events-head">
             <div>
               <h2>
-                Event log <span className="live-dot" aria-hidden="true" title="Auto-updates every 3 seconds">●</span>
+                Event log
+                {/* <span className="live-dot" aria-hidden="true" title="Auto-updates every 3 seconds">●</span> */}
               </h2>
-              <span className="log-subtitle">
+              {/* <span className="log-subtitle">
                 {filteredEvents.length} of {allEvents.length} saved events · updates automatically
-              </span>
+              </span> */}
             </div>
             <button
               type="button"
               className="danger-btn"
-              disabled={allEvents.length === 0}
-              onClick={() => setClearLogOpen(true)}
+              disabled={selectedIds.size === 0 || bulkDeleting}
+              onClick={() => setBulkDeleteOpen(true)}
+              title={selectedIds.size === 0 ? "Select events in the table first" : undefined}
             >
               <Icon name="trash" size={16} />
-              Delete all…
+              {bulkDeleting ? "Deleting…" : selectedIds.size > 0 ? `Delete selected (${selectedIds.size})` : "Delete selected"}
             </button>
           </div>
           {eventsMsg && <p className="error">{eventsMsg}</p>}
-          <div className="log-toolbar">
-            <label>
-              Search
-              <input
-                value={logSearch}
-                onChange={(e) => {
-                  setLogSearch(e.target.value);
-                  setLogPage(1);
-                }}
-                placeholder="behavior, track, date..."
-              />
-            </label>
-            <label>
-              Behavior
-              <select
-                value={behaviorFilter}
-                onChange={(e) => {
-                  setBehaviorFilter(e.target.value);
-                  setLogPage(1);
-                }}
-              >
-                <option value="all">All behaviors</option>
-                {behaviorOptions.map((behavior) => (
-                  <option key={behavior} value={behavior}>
-                    {behaviorLabel(behavior)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
           {allEvents.length === 0 ? (
             <p className="muted">No saved events yet. Start analysis on the Live page and trigger a behavior.</p>
-          ) : filteredEvents.length === 0 ? (
-            <p className="muted">No events match the current search/filter.</p>
           ) : (
             <>
               <div className="log-table-wrap">
                 <table className="log-table">
                   <thead>
                     <tr>
+                      <th className="log-select">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all events on this page"
+                          checked={pageSelectableIds.length > 0 && pageSelectedCount === pageSelectableIds.length}
+                          ref={(el) => {
+                            if (el) el.indeterminate = pageSelectedCount > 0 && pageSelectedCount < pageSelectableIds.length;
+                          }}
+                          disabled={pageSelectableIds.length === 0}
+                          onChange={(e) => {
+                            const on = e.target.checked;
+                            setSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              pageSelectableIds.forEach((id) => (on ? next.add(id) : next.delete(id)));
+                              return next;
+                            });
+                          }}
+                        />
+                      </th>
                       <th>Time</th>
-                      <th>Behavior</th>
+                      <th className="th-filter">
+                        <HeaderFilter
+                          label="Behavior"
+                          allLabel="All behaviors"
+                          allCount={allEvents.length}
+                          value={behaviorFilter}
+                          options={behaviorOptions.map((b) => ({ value: b, label: behaviorLabel(b), count: behaviorCounts[b] ?? 0 }))}
+                          onChange={(v) => {
+                            setBehaviorFilter(v);
+                            setLogPage(1);
+                          }}
+                        />
+                      </th>
                       <th>Track</th>
                       <th>Duration</th>
                       <th>Confidence</th>
@@ -912,11 +939,45 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
+                    {filteredEvents.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="log-empty">
+                          No events for this behavior.
+                        </td>
+                      </tr>
+                    )}
                     {visibleEvents.map((row, index) => (
-                      <tr key={`${row.timestamp}-${row.behavior}-${index}`}>
-                        <td className="log-time">{row.timestamp.replace("T", " ")}</td>
+                      <tr
+                        key={`${row.timestamp}-${row.behavior}-${index}`}
+                        className={row.id && selectedIds.has(row.id) ? "is-selected" : undefined}
+                      >
+                        <td className="log-select">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${behaviorLabel(row.behavior)} event at ${formatEventTime(row.timestamp)}`}
+                            disabled={!row.id}
+                            checked={!!row.id && selectedIds.has(row.id)}
+                            onChange={(e) => {
+                              const id = row.id;
+                              if (!id) return;
+                              const on = e.target.checked;
+                              setSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (on) next.add(id);
+                                else next.delete(id);
+                                return next;
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="log-time">
+                          <time dateTime={row.timestamp} title={row.timestamp}>
+                            <span className="log-time-clock">{formatLogTime(row.timestamp).time}</span>
+                            <span className="log-time-date">{formatLogTime(row.timestamp).date}</span>
+                          </time>
+                        </td>
                         <td>
-                          <span className="behavior-badge">{behaviorLabel(row.behavior)}</span>
+                          <span className="behavior-badge" title={behaviorLabel(row.behavior)}>{behaviorLabel(row.behavior)}</span>
                         </td>
                         <td>#{row.track_id}</td>
                         <td>{row.duration_s.toFixed(1)}s</td>
@@ -960,29 +1021,46 @@ export default function App() {
                   </tbody>
                 </table>
               </div>
-              <div className="log-pagination">
-                <button
-                  type="button"
-                  className="secondary-btn tone tone-slate"
-                  disabled={currentLogPage <= 1}
-                  onClick={() => setLogPage(currentLogPage - 1)}
-                >
-                  <Icon name="chevronLeft" size={16} />
-                  Previous
-                </button>
-                <span>
-                  Page {currentLogPage} of {logPageCount}
+              {filteredEvents.length > 0 && (
+              <nav className="log-pagination" aria-label="Event log pages">
+                <span className="pagination-info">
+                  Showing {(currentLogPage - 1) * LOG_PAGE_SIZE + 1} – {Math.min(currentLogPage * LOG_PAGE_SIZE, filteredEvents.length)} of {filteredEvents.length}
                 </span>
-                <button
-                  type="button"
-                  className="secondary-btn tone tone-slate"
-                  disabled={currentLogPage >= logPageCount}
-                  onClick={() => setLogPage(currentLogPage + 1)}
-                >
-                  Next
-                  <Icon name="chevronRight" size={16} />
-                </button>
-              </div>
+                {logPageCount > 1 && (
+                  <div className="pagination-controls">
+                    <button
+                      type="button"
+                      className="pagination-btn"
+                      disabled={currentLogPage <= 1}
+                      onClick={() => setLogPage(currentLogPage - 1)}
+                      aria-label="Previous page"
+                    >
+                      <Icon name="chevronLeft" size={14} />
+                    </button>
+                    {logPageWindow.map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={n === currentLogPage ? "pagination-btn active" : "pagination-btn"}
+                        aria-current={n === currentLogPage ? "page" : undefined}
+                        onClick={() => setLogPage(n)}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="pagination-btn"
+                      disabled={currentLogPage >= logPageCount}
+                      onClick={() => setLogPage(currentLogPage + 1)}
+                      aria-label="Next page"
+                    >
+                      <Icon name="chevronRight" size={14} />
+                    </button>
+                  </div>
+                )}
+              </nav>
+              )}
             </>
           )}
         </section>
@@ -1008,17 +1086,17 @@ export default function App() {
           onClose={() => setDeleteTarget(null)}
         />
       )}
-      {clearLogOpen && (
+      {bulkDeleteOpen && (
         <ConfirmDialog
-          title="Delete all event logs?"
-          message="Permanently delete ALL event logs? This deletes the database rows, cloud storage copies, and the local snapshot/clip files. This cannot be undone."
-          confirmLabel="Delete all logs"
-          requireText="DELETE"
+          title={`Delete ${selectedIds.size} selected ${selectedIds.size === 1 ? "event" : "events"}?`}
+          message={`Permanently delete the ${selectedIds.size} selected event ${selectedIds.size === 1 ? "log" : "logs"}? Their snapshot/clip files will also be deleted. This cannot be undone.`}
+          confirmLabel="Delete selected"
           onConfirm={() => {
-            setClearLogOpen(false);
-            void doClearOwnerLog();
+            const ids = [...selectedIds];
+            setBulkDeleteOpen(false);
+            void doDeleteSelected(ids);
           }}
-          onClose={() => setClearLogOpen(false)}
+          onClose={() => setBulkDeleteOpen(false)}
         />
       )}
       {viewer && (
