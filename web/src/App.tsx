@@ -1,17 +1,49 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { analysisVideoUrl, clearEvents, deleteEvent, fetchAnalysisJobs, fetchEvents,fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin } from "./api";
+import { analysisVideoUrl, deleteEvent, fetchAnalysisJobs, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin } from "./api";
 import { behaviorLabel } from "./lib/behaviors";
 import Analysis from "./pages/Analysis";
 import Results from "./pages/Results";
 import { ConfirmDialog, Modal } from "./components/Modal";
 import { ThemeToggle } from "./components/ThemeToggle";
+import { Icon } from "./components/Icon";
+import { ConfidenceMeter } from "./components/ConfidenceMeter";
+import { HeaderFilter } from "./components/HeaderFilter";
+import { TimeFilter } from "./components/TimeFilter";
+import { TIME_FILTER_ALL, inTimeRange, timeBounds, type TimeFilterValue, type TimeSort } from "./lib/timeFilter";
 import { useLiveSession } from "./hooks/useLiveSession";
 import { useTheme } from "./lib/theme";
 import type { AnalysisJob, EventRow, User } from "./types";
 
 const LOG_PAGE_SIZE = 25;
 const SIDEBAR_EVENTS = 8;
+
+/** "2026-12-17T11:08:15+00:00" → "17 Dec, 11:08:15" in the viewer's local time. */
+function formatEventTime(ts: string): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts.replace("T", " ");
+  const date = d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  return `${date}, ${time}`;
+}
+
+/** Event-log time cell: local date + time, no microseconds or UTC offset. */
+function formatLogTime(ts: string): { date: string; time: string } {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return { date: "", time: ts.replace("T", " ") };
+  return {
+    date: d.toLocaleDateString(undefined, { day: "2-digit", month: "short", year: "numeric" }),
+    time: d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }),
+  };
+}
+
+/** Events younger than this get the pulsing NEW chip in the sidebar roster. */
+const NEW_EVENT_MS = 60_000;
+const eventKey = (row: EventRow): string => `${row.timestamp}-${row.behavior}-${row.track_id}`;
+const isNewEvent = (row: EventRow, now: number): boolean => {
+  const t = new Date(row.timestamp).getTime();
+  return !Number.isNaN(t) && now - t < NEW_EVENT_MS;
+};
 
 type Page = "live" | "logs" | "analysis" | "results";
 // Hash routes so back/forward, refresh and bookmarks keep the current page.
@@ -90,6 +122,7 @@ export default function App() {
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState<string | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [quickEnabled, setQuickEnabled] = useState<boolean | null>(null);
 
   const [events, setEvents] = useState<EventRow[]>([]);
@@ -97,13 +130,15 @@ export default function App() {
   const [page, setPage] = useState<Page>(pageFromHash);
   const [allEvents, setAllEvents] = useState<EventRow[]>([]);
   const [jobs, setJobs] = useState<AnalysisJob[]>([]);
-  const [logSearch, setLogSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [behaviorFilter, setBehaviorFilter] = useState("all");
+  const [timeFilter, setTimeFilter] = useState<TimeFilterValue>(TIME_FILTER_ALL);
+  const [timeSort, setTimeSort] = useState<TimeSort>("newest");
   const [logPage, setLogPage] = useState(1);
   const [deleteTarget, setDeleteTarget] = useState<EventRow | null>(null);
-  const [clearLogOpen, setClearLogOpen] = useState(false);
-  const [viewer, setViewer] = useState<{ kind: "image" | "video"; url: string; title: string } | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [viewer, setViewer] = useState<{ kind: "image" | "video"; url: string; title: string; key?: string } | null>(null);
   const [navCollapsed, setNavCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem("lcv-nav-collapsed") === "1";
@@ -111,6 +146,9 @@ export default function App() {
       return false;
     }
   });
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const accountRef = useRef<HTMLDivElement>(null);
 
   const {
     streaming,
@@ -156,10 +194,39 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onHash = () => setPage(pageFromHash());
+    const onHash = () => {
+      setPage(pageFromHash());
+      setMobileNavOpen(false);
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMobileNavOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mobileNavOpen]);
+
+  // Account menu closes on an outside click or Escape.
+  useEffect(() => {
+    if (!accountOpen) return;
+    const onPointer = (e: PointerEvent) => {
+      if (!accountRef.current?.contains(e.target as Node)) setAccountOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAccountOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [accountOpen]);
 
   useEffect(() => {
     if (user?.role === "owner") {
@@ -187,12 +254,6 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, page]);
 
-  // Debounce the log search so typing does not refilter on every keystroke.
-  useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedSearch(logSearch), 250);
-    return () => window.clearTimeout(timer);
-  }, [logSearch]);
-
   async function loadEvents(silent = false): Promise<void> {
     try {
       setEvents(await fetchEvents(30));
@@ -207,14 +268,14 @@ export default function App() {
   function openSnapshot(row: EventRow): void {
     const url = fileUrl(row.snapshot_url);
     if (url) {
-      setViewer({ kind: "image", url, title: `Snapshot · ${behaviorLabel(row.behavior)} · ${row.timestamp.replace("T", " ")}` });
+      setViewer({ kind: "image", url, key: eventKey(row), title: `Snapshot · ${behaviorLabel(row.behavior)} · ${formatEventTime(row.timestamp)}` });
     }
   }
 
   function openClip(row: EventRow): void {
     const url = fileUrl(row.clip_url);
     if (url) {
-      setViewer({ kind: "video", url, title: `Clip · ${behaviorLabel(row.behavior)} · ${row.timestamp.replace("T", " ")}` });
+      setViewer({ kind: "video", url, key: eventKey(row), title: `Clip · ${behaviorLabel(row.behavior)} · ${formatEventTime(row.timestamp)}` });
     }
   }
 
@@ -230,15 +291,21 @@ export default function App() {
     }
   }
 
-  async function doClearOwnerLog(): Promise<void> {
-    try {
-      await clearEvents();
-      setEvents([]);
-      setAllEvents([]);
-      setEventsMsg(null);
-    } catch (err) {
-      setEventsMsg(err instanceof Error ? err.message : "Could not clear the log");
+  async function doDeleteSelected(ids: string[]): Promise<void> {
+    setBulkDeleting(true);
+    const deleted = new Set<string>();
+    let failed = 0;
+    // No bulk endpoint: delete a few at a time so a big selection doesn't flood the server.
+    for (let i = 0; i < ids.length; i += 5) {
+      const batch = ids.slice(i, i + 5);
+      const results = await Promise.allSettled(batch.map((id) => deleteEvent(id)));
+      results.forEach((r, j) => (r.status === "fulfilled" ? deleted.add(batch[j]) : (failed += 1)));
     }
+    setEvents((prev) => prev.filter((e) => !e.id || !deleted.has(e.id)));
+    setAllEvents((prev) => prev.filter((e) => !e.id || !deleted.has(e.id)));
+    setSelectedIds((prev) => new Set([...prev].filter((id) => !deleted.has(id))));
+    setEventsMsg(failed ? `Could not delete ${failed} of ${ids.length} selected events.` : null);
+    setBulkDeleting(false);
   }
 
   async function doDeleteOne(row: EventRow): Promise<void> {
@@ -292,7 +359,15 @@ export default function App() {
     });
   }
 
+  // Hamburger: icon rail on desktop, slide-in drawer on narrow screens.
+  function handleMenuToggle(): void {
+    if (window.matchMedia("(max-width: 900px)").matches) setMobileNavOpen((open) => !open);
+    else toggleNav();
+  }
+
   async function handleLogout(): Promise<void> {
+    setMobileNavOpen(false);
+    setAccountOpen(false);
     reset();
     await logout();
     setUser(null);
@@ -304,21 +379,43 @@ export default function App() {
     () => Array.from(new Set(allEvents.map((e) => e.behavior))).sort(),
     [allEvents],
   );
-  const filteredEvents = useMemo(() => {
-    const needle = debouncedSearch.trim().toLowerCase();
-    return allEvents.filter((row) => {
-      if (behaviorFilter !== "all" && row.behavior !== behaviorFilter) return false;
-      if (!needle) return true;
-      const haystack = `${row.timestamp} ${row.behavior} #${row.track_id}`.toLowerCase();
-      return haystack.includes(needle);
+  // Drop selections for events that disappeared (deleted elsewhere / polling).
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const alive = new Set(allEvents.map((e) => e.id).filter(Boolean) as string[]);
+      const next = new Set([...prev].filter((id) => alive.has(id)));
+      return next.size === prev.size ? prev : next;
     });
-  }, [allEvents, debouncedSearch, behaviorFilter]);
+  }, [allEvents]);
+  const behaviorCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const e of allEvents) counts[e.behavior] = (counts[e.behavior] ?? 0) + 1;
+    return counts;
+  }, [allEvents]);
+  const behaviorFiltered = useMemo(
+    () => (behaviorFilter === "all" ? allEvents : allEvents.filter((row) => row.behavior === behaviorFilter)),
+    [allEvents, behaviorFilter],
+  );
+  // allEvents refreshes every few seconds, so relative ranges ("last hour") stay current.
+  const filteredEvents = useMemo(() => {
+    const bounds = timeBounds(timeFilter, Date.now());
+    const rows = behaviorFiltered.filter((row) => inTimeRange(row.timestamp, bounds));
+    const ms = (ts: string) => new Date(ts).getTime() || 0;
+    return rows.sort((a, b) => (timeSort === "newest" ? ms(b.timestamp) - ms(a.timestamp) : ms(a.timestamp) - ms(b.timestamp)));
+  }, [behaviorFiltered, timeFilter, timeSort]);
   const logPageCount = Math.max(1, Math.ceil(filteredEvents.length / LOG_PAGE_SIZE));
   const currentLogPage = Math.min(logPage, logPageCount); // deletes can shrink the list under us
+  // Up to 5 page numbers centred on the current page (admission-sokrates-v3 style).
+  const logPageWindowEnd = Math.min(logPageCount, Math.max(1, currentLogPage - 2) + 4);
+  const logPageWindowStart = Math.max(1, logPageWindowEnd - 4);
+  const logPageWindow = Array.from({ length: logPageWindowEnd - logPageWindowStart + 1 }, (_, i) => logPageWindowStart + i);
   const visibleEvents = filteredEvents.slice(
     (currentLogPage - 1) * LOG_PAGE_SIZE,
     currentLogPage * LOG_PAGE_SIZE,
   );
+  const pageSelectableIds = visibleEvents.map((e) => e.id).filter(Boolean) as string[];
+  const pageSelectedCount = pageSelectableIds.filter((id) => selectedIds.has(id)).length;
 
   if (!authChecked) {
     return (
@@ -336,9 +433,18 @@ export default function App() {
           <h2>See what your camera sees.</h2>
           <p>Live pose and behavior analysis, video processing, and a searchable event log — in one console.</p>
           <ul className="login-features">
-            <li><span className="dot" aria-hidden="true" />Live webcam analysis with pose overlay</li>
-            <li><span className="dot" aria-hidden="true" />Upload videos for annotated replay</li>
-            <li><span className="dot" aria-hidden="true" />Saved events with snapshots and clips</li>
+            <li>
+              <span className="feature-icon" aria-hidden="true"><Icon name="camera" /></span>
+              <span><strong>Live analysis</strong>Webcam feed with pose overlay</span>
+            </li>
+            <li>
+              <span className="feature-icon" aria-hidden="true"><Icon name="film" /></span>
+              <span><strong>Video processing</strong>Upload videos for annotated replay</span>
+            </li>
+            <li>
+              <span className="feature-icon" aria-hidden="true"><Icon name="bell" /></span>
+              <span><strong>Event log</strong>Saved events with snapshots and clips</span>
+            </li>
           </ul>
           <p className="login-brand-foot">Pose · Behavior · Events</p>
         </aside>
@@ -347,20 +453,27 @@ export default function App() {
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
           </div>
           <form className="login-card" onSubmit={handleLogin}>
-            <h1>Sign in</h1>
-            <p className="muted">Sign in to start live pose and behavior analysis.</p>
+            <div className="login-head">
+              <span className="login-head-icon" aria-hidden="true"><Icon name="lock" size={20} /></span>
+              <div>
+                <h1>Sign in</h1>
+                <p className="muted">Welcome back. Sign in to open the console.</p>
+              </div>
+            </div>
             {quickEnabled && (
               <>
                 <div className="quick-login">
                   <button type="button" disabled={loggingIn} onClick={() => void handleQuickLogin("owner")}>
+                    <Icon name="user" />
                     Continue as owner
                   </button>
                   <button
                     type="button"
-                    className="showcase-btn"
+                    className="showcase-btn tone tone-violet"
                     disabled={loggingIn}
                     onClick={() => void handleQuickLogin("showcase")}
                   >
+                    <Icon name="eye" />
                     Continue as showcase
                   </button>
                 </div>
@@ -372,25 +485,48 @@ export default function App() {
             )}
             <label>
               Username
-              <input
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                autoComplete="username"
-                required
-              />
+              <span className="input-wrap">
+                <span className="input-icon" aria-hidden="true"><Icon name="user" size={17} /></span>
+                <input
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  autoComplete="username"
+                  placeholder="Enter your username"
+                  required
+                />
+              </span>
             </label>
             <label>
               Password
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
-                required
-              />
+              <span className="input-wrap">
+                <span className="input-icon" aria-hidden="true"><Icon name="lock" size={17} /></span>
+                <input
+                  type={showPassword ? "text" : "password"}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="current-password"
+                  placeholder="Enter your password"
+                  required
+                />
+                <button
+                  type="button"
+                  className="input-action"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-pressed={showPassword}
+                >
+                  <Icon name={showPassword ? "eyeOff" : "eye"} size={17} />
+                </button>
+              </span>
             </label>
-            {loginError && <p className="error" role="alert">{loginError}</p>}
+            {loginError && (
+              <p className="login-error" role="alert">
+                <Icon name="info" size={17} />
+                <span>{loginError}</span>
+              </p>
+            )}
             <button type="submit" disabled={loggingIn}>
+              {!loggingIn && <Icon name="logIn" />}
               {loggingIn ? "Signing in…" : "Sign in"}
             </button>
           </form>
@@ -405,13 +541,81 @@ export default function App() {
   const activeNow = latest?.active_events ?? [];
   const showAlertBadge = alertsNow.length > 0 || activeNow.length > 0;
   const taggedPeople = (latest?.people ?? []).filter((p) => p.tags);
-  const liveState = streaming ? (latest ? "live" : "connecting") : cameraOn ? "ready" : "idle";
-  const liveStateLabel = { live: "Live", connecting: "Connecting…", ready: "Camera on", idle: "Idle" }[liveState];
+  // No status is shown while the camera is off.
+  const liveState = streaming ? (latest ? "live" : "connecting") : cameraOn ? "ready" : null;
+  const liveStateLabel = liveState && { live: "Live", connecting: "Connecting…", ready: "Camera on" }[liveState];
+
+  const statusTone = liveState && { live: "online", connecting: "away", ready: "ready" }[liveState];
+  const shellClass = ["app-shell", navCollapsed && "collapsed", mobileNavOpen && "nav-open"].filter(Boolean).join(" ");
 
   return (
-    <div className={navCollapsed ? "app-shell collapsed" : "app-shell"}>
-      <aside className="sidebar">
-        <Brand />
+    <div className={shellClass}>
+      <header className="app-header">
+        <div className="header-left">
+          <button
+            type="button"
+            className="sidebar-toggle"
+            onClick={handleMenuToggle}
+            aria-controls="app-sidebar"
+            aria-label="Toggle sidebar"
+            title="Toggle sidebar"
+          >
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16" />
+            </svg>
+          </button>
+          <a className="header-logo" href="#/live">
+            <span className="brand-mark" aria-hidden="true" />
+            <span className="header-title">LiveComputerVision</span>
+          </a>
+        </div>
+        <div className="header-right">
+          {liveState && (
+            <span className={`status-indicator ${statusTone}`} aria-live="polite">
+              <span className="status-dot" aria-hidden="true" />
+              <span className="status-text">{liveStateLabel}</span>
+            </span>
+          )}
+          <ThemeToggle theme={theme} onToggle={toggleTheme} />
+          <div className="account" ref={accountRef}>
+            <button
+              type="button"
+              className={accountOpen ? "user-pill open" : "user-pill"}
+              onClick={() => setAccountOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={accountOpen}
+              aria-controls="account-menu"
+              title="Account"
+            >
+              <span className="user-meta">
+                <strong>{user.username}</strong>
+                <span>{user.role}</span>
+              </span>
+              <span className="avatar" aria-hidden="true">{user.username.charAt(0)}</span>
+            </button>
+            {accountOpen && (
+              <div className="context-menu" id="account-menu" role="menu" aria-label="Account">
+                <div className="context-menu-head">
+                  <span className="avatar" aria-hidden="true">{user.username.charAt(0)}</span>
+                  <span className="context-menu-user">
+                    <strong>{user.username}</strong>
+                    <span>{user.role}</span>
+                  </span>
+                </div>
+                <button type="button" role="menuitem" className="context-menu-item danger" onClick={handleLogout}>
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M9 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3" />
+                    <path d="M16 17l5-5-5-5M21 12H9" />
+                  </svg>
+                  Log out
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <aside className="sidebar" id="app-sidebar">
         <nav className="sidebar-nav" aria-label="Pages">
           <span className="nav-group-label">Live</span>
           <a href="#/live" className={view === "live" ? "nav-btn active" : "nav-btn"} aria-current={view === "live" ? "page" : undefined} aria-label="Live" title="Live">
@@ -434,37 +638,8 @@ export default function App() {
             <span className="nav-label">Analysis Results</span>
           </a>
         </nav>
-        <div className="sidebar-foot">
-          <button
-            type="button"
-            className="secondary-btn collapse-btn"
-            onClick={toggleNav}
-            aria-expanded={!navCollapsed}
-            aria-label={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-            title={navCollapsed ? "Expand sidebar" : "Collapse sidebar"}
-          >
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              {navCollapsed ? <path d="M9 6l6 6-6 6" /> : <path d="M15 6l-6 6 6 6" />}
-            </svg>
-            <span className="nav-label">{navCollapsed ? "Expand" : "Collapse"}</span>
-          </button>
-          <ThemeToggle theme={theme} onToggle={toggleTheme} />
-          <div className="user-chip">
-            <span className="avatar" aria-hidden="true">{user.username.charAt(0)}</span>
-            <span className="user-meta">
-              <strong>{user.username}</strong>
-              <span>{user.role}</span>
-            </span>
-          </div>
-          <button type="button" className="secondary-btn logout-btn" onClick={handleLogout} aria-label="Log out" title="Log out">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M9 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3" />
-              <path d="M16 17l5-5-5-5M21 12H9" />
-            </svg>
-            <span className="nav-label">Log out</span>
-          </button>
-        </div>
       </aside>
+      <div className="sidebar-backdrop" onClick={() => setMobileNavOpen(false)} aria-hidden="true" />
 
       <div className="content">
         <div className="content-inner">
@@ -476,12 +651,6 @@ export default function App() {
 
       <div className="layout" style={{ display: view === "live" ? "grid" : "none" }}>
         <div className="main-col">
-          <div className="page-head">
-            <p className="eyebrow">Live monitoring</p>
-            <h2>Live analysis</h2>
-            <p className="page-sub">Camera frames are analyzed on the server in real time. Detected behaviors appear here and in the event log.</p>
-          </div>
-
           <div className="stage-card">
           <section
             className="stage"
@@ -498,7 +667,7 @@ export default function App() {
               style={{ transform: mirror ? "scaleX(-1)" : "none" }}
             />
             <canvas ref={canvasRef} width={640} height={480} />
-            <span className={`state-pill ${liveState}`}>{liveStateLabel}</span>
+            {liveState && <span className={`state-pill ${liveState}`}>{liveStateLabel}</span>}
             <div className="badges">
               {latest?.recording && <span className="badge rec">● REC</span>}
               {showAlertBadge && <span className="badge alert">ALERT</span>}
@@ -508,7 +677,8 @@ export default function App() {
                 <span className="lens" aria-hidden="true" />
                 <h3>Camera is off</h3>
                 <p>Start analysis to see the live pose overlay. Frames stay in your browser until you start.</p>
-                <button type="button" onClick={startAnalysis}>
+                <button type="button" className="btn-lg tone tone-green" onClick={startAnalysis}>
+                  <Icon name="play" />
                   Start analysis
                 </button>
               </div>
@@ -517,25 +687,30 @@ export default function App() {
 
           <section className="controls">
             {!streaming ? (
-              <button type="button" onClick={startAnalysis}>
+              <button type="button" className="tone tone-green" onClick={startAnalysis}>
+                <Icon name="play" />
                 Start analysis
               </button>
             ) : (
-              <button type="button" onClick={stopAnalysis}>
+              <button type="button" className="stop-btn" onClick={stopAnalysis}>
+                <Icon name="stop" />
                 Stop analysis
               </button>
             )}
-            <button type="button" className="secondary-btn" disabled={!cameraOn} onClick={handleStopCamera}>
+            <button type="button" className="secondary-btn tone tone-amber" disabled={!cameraOn} onClick={handleStopCamera}>
+              <Icon name="cameraOff" />
               Turn off camera
             </button>
             <span className="controls-spacer" />
             <label className="toggle-chip">
-              <input type="checkbox" checked={mirror} onChange={(e) => handleMirrorChange(e.target.checked)} />
+              <Icon name="flip" />
               Mirror view
+              <input type="checkbox" role="switch" className="switch" checked={mirror} onChange={(e) => handleMirrorChange(e.target.checked)} />
             </label>
             <label className="toggle-chip">
-              <input type="checkbox" checked={beepOn} onChange={(e) => handleBeepChange(e.target.checked)} />
+              <Icon name="bell" />
               Beep on alert
+              <input type="checkbox" role="switch" className="switch" checked={beepOn} onChange={(e) => handleBeepChange(e.target.checked)} />
             </label>
           </section>
           </div>
@@ -585,48 +760,87 @@ export default function App() {
         <aside className="side-col">
           {isOwner ? (
             <section className="events-panel">
-              <div className="events-head">
-                <div>
-                  <h2>
-                    Recent events <span className="live-dot" aria-hidden="true" title="Auto-updates every 3 seconds">●</span>
-                  </h2>
-                  <span className="log-subtitle">Updates automatically</span>
-                </div>
+              {(() => {
+                const now = Date.now();
+                const shown = events.slice(0, SIDEBAR_EVENTS);
+                const newCount = shown.filter((row) => isNewEvent(row, now)).length;
+                return (
+                  <>
+              <div className="roster-head">
+                <span className="roster-title">
+                  Recent events ({shown.length})
+                  {newCount > 0 && <span className="roster-new-count">&nbsp;•&nbsp;{newCount} new</span>}
+                </span>
                 <a className="link-btn" href="#/logs">
-                  View all →
+                  View all <Icon name="arrowRight" size={16} />
                 </a>
               </div>
               {eventsMsg && <p className="error">{eventsMsg}</p>}
               {events.length === 0 ? (
-                <p className="muted">No events yet. Start analysis and trigger a behavior (e.g. phone use for a few seconds).</p>
+                <p className="roster-empty">No events yet. Start analysis and trigger a behavior (e.g. phone use for a few seconds).</p>
               ) : (
-                <ul className="events-list">
-                  {events.slice(0, SIDEBAR_EVENTS).map((row, index) => (
-                    <li key={`${row.timestamp}-${row.behavior}-${index}`}>
-                      <div>
-                        <strong>{behaviorLabel(row.behavior)}</strong>
-                        <span className="muted small">
-                          {" "}
-                          #{row.track_id} · {row.duration_s.toFixed(1)}s
-                        </span>
-                        <div className="muted small">{row.timestamp.replace("T", " ")}</div>
+                <ul className="roster-list">
+                  {shown.map((row, index) => {
+                    const fresh = isNewEvent(row, now);
+                    const selected = viewer?.key === eventKey(row);
+                    return (
+                    <li
+                      key={`${eventKey(row)}-${index}`}
+                      className={`roster-item${fresh ? " is-new" : ""}${selected ? " selected" : ""}`}
+                    >
+                      <div className="roster-text">
+                        <div className="roster-name">
+                          <span className="roster-name-label">{behaviorLabel(row.behavior)}</span>
+                          {fresh && <span className="live-chip">New</span>}
+                        </div>
+                        <div className={`roster-status-line${fresh ? " is-new" : ""}`}>
+                          <span className={`status-dot${fresh ? " pulse" : ""}`} aria-hidden="true" />
+                          <span className="status-text">Track #{row.track_id}</span>
+                          <span className="status-sep" aria-hidden="true">—</span>
+                          <span className="status-meta">
+                            {row.duration_s.toFixed(1)}s ·{" "}
+                            <time dateTime={row.timestamp} title={row.timestamp}>
+                              {formatEventTime(row.timestamp)}
+                            </time>
+                          </span>
+                        </div>
                       </div>
-                      <span className="event-links">
+                      <span className="event-actions">
                         {fileUrl(row.snapshot_url) && (
-                          <button type="button" className="link-btn" onClick={() => openSnapshot(row)}>
-                            Snapshot
+                          <button
+                            type="button"
+                            className="event-icon-btn tone tone-amber"
+                            onClick={() => openSnapshot(row)}
+                            title="View snapshot"
+                            aria-label="View snapshot"
+                          >
+                            <Icon name="image" size={16} />
                           </button>
                         )}
                         {fileUrl(row.clip_url) && (
-                          <button type="button" className="link-btn" onClick={() => openClip(row)}>
-                            Clip
+                          <button
+                            type="button"
+                            className="event-icon-btn tone tone-violet"
+                            onClick={() => openClip(row)}
+                            title="Play clip"
+                            aria-label="Play clip"
+                          >
+                            <Icon name="film" size={16} />
                           </button>
                         )}
                       </span>
                     </li>
-                  ))}
+                    );
+                  })}
                 </ul>
               )}
+              <div className="roster-note">
+                <Icon name="info" size={15} />
+                <span>Snapshots and clips are saved to your owner folder. This list refreshes every 3 seconds.</span>
+              </div>
+                  </>
+                );
+              })()}
             </section>
           ) : (
             <section className="events-panel">
@@ -634,10 +848,11 @@ export default function App() {
                 <h2>Live session log</h2>
                 <button
                   type="button"
-                  className="secondary-btn"
+                  className="secondary-btn tone tone-amber"
                   disabled={alertLog.length === 0}
                   onClick={clearAlertLog}
                 >
+                  <Icon name="eraser" size={16} />
                   Clear
                 </button>
               </div>
@@ -669,64 +884,80 @@ export default function App() {
           <div className="events-head">
             <div>
               <h2>
-                Event log <span className="live-dot" aria-hidden="true" title="Auto-updates every 3 seconds">●</span>
+                Event log
+                {/* <span className="live-dot" aria-hidden="true" title="Auto-updates every 3 seconds">●</span> */}
               </h2>
-              <span className="log-subtitle">
+              {/* <span className="log-subtitle">
                 {filteredEvents.length} of {allEvents.length} saved events · updates automatically
-              </span>
+              </span> */}
             </div>
             <button
               type="button"
               className="danger-btn"
-              disabled={allEvents.length === 0}
-              onClick={() => setClearLogOpen(true)}
+              disabled={selectedIds.size === 0 || bulkDeleting}
+              onClick={() => setBulkDeleteOpen(true)}
+              title={selectedIds.size === 0 ? "Select events in the table first" : undefined}
             >
-              Delete all…
+              <Icon name="trash" size={16} />
+              {bulkDeleting ? "Deleting…" : selectedIds.size > 0 ? `Delete selected (${selectedIds.size})` : "Delete selected"}
             </button>
           </div>
           {eventsMsg && <p className="error">{eventsMsg}</p>}
-          <div className="log-toolbar">
-            <label>
-              Search
-              <input
-                value={logSearch}
-                onChange={(e) => {
-                  setLogSearch(e.target.value);
-                  setLogPage(1);
-                }}
-                placeholder="behavior, track, date..."
-              />
-            </label>
-            <label>
-              Behavior
-              <select
-                value={behaviorFilter}
-                onChange={(e) => {
-                  setBehaviorFilter(e.target.value);
-                  setLogPage(1);
-                }}
-              >
-                <option value="all">All behaviors</option>
-                {behaviorOptions.map((behavior) => (
-                  <option key={behavior} value={behavior}>
-                    {behaviorLabel(behavior)}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
           {allEvents.length === 0 ? (
             <p className="muted">No saved events yet. Start analysis on the Live page and trigger a behavior.</p>
-          ) : filteredEvents.length === 0 ? (
-            <p className="muted">No events match the current search/filter.</p>
           ) : (
             <>
               <div className="log-table-wrap">
                 <table className="log-table">
                   <thead>
                     <tr>
-                      <th>Time</th>
-                      <th>Behavior</th>
+                      <th className="log-select">
+                        <input
+                          type="checkbox"
+                          aria-label="Select all events on this page"
+                          checked={pageSelectableIds.length > 0 && pageSelectedCount === pageSelectableIds.length}
+                          ref={(el) => {
+                            if (el) el.indeterminate = pageSelectedCount > 0 && pageSelectedCount < pageSelectableIds.length;
+                          }}
+                          disabled={pageSelectableIds.length === 0}
+                          onChange={(e) => {
+                            const on = e.target.checked;
+                            setSelectedIds((prev) => {
+                              const next = new Set(prev);
+                              pageSelectableIds.forEach((id) => (on ? next.add(id) : next.delete(id)));
+                              return next;
+                            });
+                          }}
+                        />
+                      </th>
+                      <th className="th-filter">
+                        <TimeFilter
+                          value={timeFilter}
+                          onChange={(v) => {
+                            setTimeFilter(v);
+                            setLogPage(1);
+                          }}
+                          sort={timeSort}
+                          onSortChange={(v) => {
+                            setTimeSort(v);
+                            setLogPage(1);
+                          }}
+                          timestamps={behaviorFiltered.map((e) => e.timestamp)}
+                        />
+                      </th>
+                      <th className="th-filter">
+                        <HeaderFilter
+                          label="Behavior"
+                          allLabel="All behaviors"
+                          allCount={allEvents.length}
+                          value={behaviorFilter}
+                          options={behaviorOptions.map((b) => ({ value: b, label: behaviorLabel(b), count: behaviorCounts[b] ?? 0 }))}
+                          onChange={(v) => {
+                            setBehaviorFilter(v);
+                            setLogPage(1);
+                          }}
+                        />
+                      </th>
                       <th>Track</th>
                       <th>Duration</th>
                       <th>Confidence</th>
@@ -735,15 +966,51 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
+                    {filteredEvents.length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="log-empty">
+                          No events match these filters.
+                        </td>
+                      </tr>
+                    )}
                     {visibleEvents.map((row, index) => (
-                      <tr key={`${row.timestamp}-${row.behavior}-${index}`}>
-                        <td className="log-time">{row.timestamp.replace("T", " ")}</td>
+                      <tr
+                        key={`${row.timestamp}-${row.behavior}-${index}`}
+                        className={row.id && selectedIds.has(row.id) ? "is-selected" : undefined}
+                      >
+                        <td className="log-select">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select ${behaviorLabel(row.behavior)} event at ${formatEventTime(row.timestamp)}`}
+                            disabled={!row.id}
+                            checked={!!row.id && selectedIds.has(row.id)}
+                            onChange={(e) => {
+                              const id = row.id;
+                              if (!id) return;
+                              const on = e.target.checked;
+                              setSelectedIds((prev) => {
+                                const next = new Set(prev);
+                                if (on) next.add(id);
+                                else next.delete(id);
+                                return next;
+                              });
+                            }}
+                          />
+                        </td>
+                        <td className="log-time">
+                          <time dateTime={row.timestamp} title={row.timestamp}>
+                            <span className="log-time-clock">{formatLogTime(row.timestamp).time}</span>
+                            <span className="log-time-date">{formatLogTime(row.timestamp).date}</span>
+                          </time>
+                        </td>
                         <td>
-                          <span className="behavior-badge">{behaviorLabel(row.behavior)}</span>
+                          <span className="behavior-badge" title={behaviorLabel(row.behavior)}>{behaviorLabel(row.behavior)}</span>
                         </td>
                         <td>#{row.track_id}</td>
                         <td>{row.duration_s.toFixed(1)}s</td>
-                        <td>{row.confidence.toFixed(2)}</td>
+                        <td>
+                          <ConfidenceMeter value={row.confidence} />
+                        </td>
                         <td className="event-links">
                           {fileUrl(row.snapshot_url) && (
                             <button
@@ -756,8 +1023,9 @@ export default function App() {
                             </button>
                           )}
                           {fileUrl(row.clip_url) && (
-                            <button type="button" className="link-btn" onClick={() => openClip(row)}>
-                              ▶ clip
+                            <button type="button" className="link-btn tone tone-violet" onClick={() => openClip(row)}>
+                              <Icon name="film" size={16} />
+                              Clip
                             </button>
                           )}
                           {!fileUrl(row.snapshot_url) && !fileUrl(row.clip_url) && <span className="muted">—</span>}
@@ -766,11 +1034,12 @@ export default function App() {
                           {row.id && (
                             <button
                               type="button"
-                              className="link-btn delete-btn"
-                              title="Permanently delete this log entry and its files"
+                              className="icon-btn danger"
+                              data-tooltip="Delete event"
+                              aria-label="Delete event"
                               onClick={() => setDeleteTarget(row)}
                             >
-                              Delete
+                              <Icon name="trash" size={16} />
                             </button>
                           )}
                         </td>
@@ -779,27 +1048,46 @@ export default function App() {
                   </tbody>
                 </table>
               </div>
-              <div className="log-pagination">
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  disabled={currentLogPage <= 1}
-                  onClick={() => setLogPage(currentLogPage - 1)}
-                >
-                  Previous
-                </button>
-                <span>
-                  Page {currentLogPage} of {logPageCount}
+              {filteredEvents.length > 0 && (
+              <nav className="log-pagination" aria-label="Event log pages">
+                <span className="pagination-info">
+                  Showing {(currentLogPage - 1) * LOG_PAGE_SIZE + 1} – {Math.min(currentLogPage * LOG_PAGE_SIZE, filteredEvents.length)} of {filteredEvents.length}
                 </span>
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  disabled={currentLogPage >= logPageCount}
-                  onClick={() => setLogPage(currentLogPage + 1)}
-                >
-                  Next
-                </button>
-              </div>
+                {logPageCount > 1 && (
+                  <div className="pagination-controls">
+                    <button
+                      type="button"
+                      className="pagination-btn"
+                      disabled={currentLogPage <= 1}
+                      onClick={() => setLogPage(currentLogPage - 1)}
+                      aria-label="Previous page"
+                    >
+                      <Icon name="chevronLeft" size={14} />
+                    </button>
+                    {logPageWindow.map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={n === currentLogPage ? "pagination-btn active" : "pagination-btn"}
+                        aria-current={n === currentLogPage ? "page" : undefined}
+                        onClick={() => setLogPage(n)}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="pagination-btn"
+                      disabled={currentLogPage >= logPageCount}
+                      onClick={() => setLogPage(currentLogPage + 1)}
+                      aria-label="Next page"
+                    >
+                      <Icon name="chevronRight" size={14} />
+                    </button>
+                  </div>
+                )}
+              </nav>
+              )}
             </>
           )}
           {jobs.some((job) => job.output_storage_path && job.status === "done") && (
@@ -863,23 +1151,24 @@ export default function App() {
           onClose={() => setDeleteTarget(null)}
         />
       )}
-      {clearLogOpen && (
+      {bulkDeleteOpen && (
         <ConfirmDialog
-          title="Delete all event logs?"
-          message="Permanently delete ALL event logs? This deletes the database rows, cloud storage copies, and the local snapshot/clip files. This cannot be undone."
-          confirmLabel="Delete all logs"
-          requireText="DELETE"
+          title={`Delete ${selectedIds.size} selected ${selectedIds.size === 1 ? "event" : "events"}?`}
+          message={`Permanently delete the ${selectedIds.size} selected event ${selectedIds.size === 1 ? "log" : "logs"}? Their snapshot/clip files will also be deleted. This cannot be undone.`}
+          confirmLabel="Delete selected"
           onConfirm={() => {
-            setClearLogOpen(false);
-            void doClearOwnerLog();
+            const ids = [...selectedIds];
+            setBulkDeleteOpen(false);
+            void doDeleteSelected(ids);
           }}
-          onClose={() => setClearLogOpen(false)}
+          onClose={() => setBulkDeleteOpen(false)}
         />
       )}
       {viewer && (
         <Modal title={viewer.title} onClose={() => setViewer(null)}>
           <div className="events-actions viewer-actions">
-            <a className="link-btn" href={viewer.url.replace("?stream=1", "")} download>
+            <a className="link-btn pill tone tone-green" href={viewer.url.replace("?stream=1", "")} download>
+              <Icon name="download" size={16} />
               Download original
             </a>
           </div>

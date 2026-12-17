@@ -1,3 +1,4 @@
+import { Icon } from "./Icon";
 import { Timeline } from "./Timeline";
 import { analysisVideoUrl } from "../api";
 import { behaviorLabel } from "../lib/behaviors";
@@ -47,12 +48,14 @@ export function JobDetail({
         <span className="events-actions">
           <StatusBadge status={job.status} />
           {active(job) && onCancel && (
-            <button type="button" className="danger-btn" onClick={() => onCancel(job)}>
+            <button type="button" className="secondary-btn tone tone-amber" onClick={() => onCancel(job)}>
+              <Icon name="ban" size={16} />
               Cancel
             </button>
           )}
           {!active(job) && onDelete && (
             <button type="button" className="danger-btn" onClick={() => onDelete(job)}>
+              <Icon name="trash" size={16} />
               Delete
             </button>
           )}
