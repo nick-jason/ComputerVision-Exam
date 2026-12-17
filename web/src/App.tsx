@@ -15,6 +15,15 @@ import type { EventRow, User } from "./types";
 const LOG_PAGE_SIZE = 25;
 const SIDEBAR_EVENTS = 8;
 
+/** "2026-12-17T11:08:15+00:00" → "17 Dec, 11:08:15" in the viewer's local time. */
+function formatEventTime(ts: string): string {
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts.replace("T", " ");
+  const date = d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const time = d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  return `${date}, ${time}`;
+}
+
 type Page = "live" | "logs" | "analysis" | "results";
 // Hash routes so back/forward, refresh and bookmarks keep the current page.
 const pageFromHash = (): Page =>
@@ -690,26 +699,41 @@ export default function App() {
               ) : (
                 <ul className="events-list">
                   {events.slice(0, SIDEBAR_EVENTS).map((row, index) => (
-                    <li key={`${row.timestamp}-${row.behavior}-${index}`}>
-                      <div>
-                        <strong>{behaviorLabel(row.behavior)}</strong>
-                        <span className="muted small">
-                          {" "}
-                          #{row.track_id} · {row.duration_s.toFixed(1)}s
-                        </span>
-                        <div className="muted small">{row.timestamp.replace("T", " ")}</div>
+                    <li key={`${row.timestamp}-${row.behavior}-${index}`} className="event-item">
+                      <div className="event-main">
+                        <div className="event-title">
+                          <strong>{behaviorLabel(row.behavior)}</strong>
+                          <span className="event-duration">{row.duration_s.toFixed(1)}s</span>
+                        </div>
+                        <div className="event-meta">
+                          <span>Track #{row.track_id}</span>
+                          <span aria-hidden="true">·</span>
+                          <time dateTime={row.timestamp} title={row.timestamp}>
+                            {formatEventTime(row.timestamp)}
+                          </time>
+                        </div>
                       </div>
-                      <span className="event-links">
+                      <span className="event-actions">
                         {fileUrl(row.snapshot_url) && (
-                          <button type="button" className="link-btn tone tone-amber" onClick={() => openSnapshot(row)}>
+                          <button
+                            type="button"
+                            className="event-icon-btn tone tone-amber"
+                            onClick={() => openSnapshot(row)}
+                            title="View snapshot"
+                            aria-label="View snapshot"
+                          >
                             <Icon name="image" size={16} />
-                            Snapshot
                           </button>
                         )}
                         {fileUrl(row.clip_url) && (
-                          <button type="button" className="link-btn tone tone-violet" onClick={() => openClip(row)}>
+                          <button
+                            type="button"
+                            className="event-icon-btn tone tone-violet"
+                            onClick={() => openClip(row)}
+                            title="Play clip"
+                            aria-label="Play clip"
+                          >
                             <Icon name="film" size={16} />
-                            Clip
                           </button>
                         )}
                       </span>

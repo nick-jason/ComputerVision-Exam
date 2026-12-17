@@ -1151,6 +1151,53 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .event-links { display: flex; align-items: center; gap: 12px; font-size: 0.88rem; }
 .event-links a { color: var(--accent); }
 
+/* Sidebar "Recent events": one compact row — info left, icon actions right */
+.events-list li.event-item { flex-wrap: nowrap; gap: 10px; padding: 10px; }
+.event-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.event-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.event-title strong { font-size: 0.95rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.event-duration {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.event-meta { display: flex; gap: 6px; color: var(--muted); font-size: 0.8rem; white-space: nowrap; overflow: hidden; }
+.event-meta time { overflow: hidden; text-overflow: ellipsis; }
+.event-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+/* Square, soft-tinted icon buttons; override the global button min-height/gradient */
+button.event-icon-btn {
+  width: 34px;
+  height: 34px;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  border-radius: 10px;
+  border: 1px solid rgba(var(--tone-rgb), 0.22);
+  background-image: none;
+  box-shadow: none;
+  transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease), color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease), transform 0.2s var(--spring);
+}
+button.event-icon-btn.tone:not(:disabled) {
+  background-color: rgba(var(--tone-rgb), 0.08);
+  color: var(--tone-text);
+}
+button.event-icon-btn.tone:not(:disabled):hover {
+  background-color: var(--tone);
+  border-color: var(--tone);
+  color: #fff;
+  box-shadow: 0 4px 12px rgba(var(--tone-rgb), 0.3);
+  transform: translateY(-1px);
+}
+button.event-icon-btn.tone:not(:disabled):active { transform: translateY(0); box-shadow: none; }
+button.event-icon-btn .icon { transition: transform 0.2s var(--spring); }
+button.event-icon-btn:hover .icon { transform: scale(1.08); }
+
 /* ---------- Event log page ---------- */
 .log-toolbar { display: flex; gap: 14px; flex-wrap: wrap; margin: 16px 0; }
 .log-toolbar label { display: flex; flex-direction: column; gap: 6px; font-size: 0.82rem; font-weight: 600; color: var(--text-2); }
@@ -1419,12 +1466,12 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 :root[data-theme="dark"] .tone-slate  { --tone: #667085; --tone-hover: #98a2b3; --tone-text: #d0d5dd; --tone-rgb: 152, 162, 179; }
 
 /* Solid */
-button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(:disabled) {
+button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-icon-btn):not(:disabled) {
   background-color: var(--tone);
   color: #fff;
   box-shadow: 0 1px 2px rgba(16, 24, 40, 0.12), 0 4px 12px rgba(var(--tone-rgb), 0.28);
 }
-button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(:disabled):hover {
+button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-icon-btn):not(:disabled):hover {
   background-color: var(--tone-hover);
   box-shadow: 0 2px 4px rgba(16, 24, 40, 0.14), 0 8px 20px rgba(var(--tone-rgb), 0.36);
 }
