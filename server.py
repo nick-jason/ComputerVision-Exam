@@ -1,21 +1,3 @@
-"""Hosted web version -- FastAPI server (see the saved website plan).
-
-Run (in the venv, after `pip install -r requirements-web.txt`):
-
-    python server.py                      # http://127.0.0.1:8000
-    python server.py --host 0.0.0.0 --port 8000
-
-Two seeded accounts only (`owner` / `showcase`, passwords from .env -- see
-.env.example). The browser sends JPEG frames over an authenticated
-WebSocket; this server runs the existing pipeline/behaviors and returns
-JSON per frame. The owner account records events/clips under
-``events/owner/``; showcase is live-only.
-
-If ``web/dist`` exists (after `npm run build` in web/), it is served from
-the same origin; otherwise use the Vite dev server (`npm run dev` in web/),
-which proxies /api and /ws to this server.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -36,6 +18,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -45,12 +28,19 @@ from pydantic import BaseModel
 
 from app import _load_model, load_config
 from src.device import configure_torch, describe, resolve_device
-from src.logger import CSV_FIELDS
+from src.logger import CSV_FIELDS, LOG_FILE_LOCK
 from src.models import FaceEngine, ObjectEngine, PoseEngine
 from src.pipeline import PipelineEngine
 from src.web.auth import LoginLimiter, User, UserStore, make_user_store
-from src.web.analysis import AnalysisCancelled, analyze_video_file
-from src.web.events_db import _CREATE_ANALYSIS_JOBS, PostgresEventWriter
+from src.web.events_db import PostgresEventWriter
+from src.web.jobs import (
+    _db_create_job,
+    _db_delete_job,
+    _db_delete_job_events,
+    _ensure_analysis_worker,
+    _now_iso,
+    _restore_analysis_jobs,
+)
 from src.web.service import FrameService, decode_jpeg
 from src.web.storage import (
     StorageUploadQueue,
@@ -118,6 +108,65 @@ def _ffmpeg_video_encoder() -> Optional[str]:
     elif "libopenh264" in output:
         _FFMPEG_ENCODER = "libopenh264"
     return _FFMPEG_ENCODER
+
+
+def _ffmpeg_transcode_command(ffmpeg: str, source: str, encoder: str) -> list[str]:
+    # libopenh264 rejects the x264-only -preset/-crf flags; use a bitrate.
+    quality = ["-preset", "veryfast", "-crf", "23"] if encoder == "libx264" else ["-b:v", "2M"]
+    return [
+        ffmpeg, "-v", "error", "-i", source,
+        "-an", "-c:v", encoder, *quality,
+        "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+        "-f", "mp4", "-",
+    ]
+
+
+def _transcode_response(source: str, filename: str) -> Optional[StreamingResponse]:
+    """Stream a transcoded H.264 MP4 from a path/URL; None without ffmpeg."""
+    encoder = _ffmpeg_video_encoder()
+    ffmpeg = shutil.which("ffmpeg")
+    if not encoder or not ffmpeg:
+        return None
+    proc = subprocess.Popen(
+        _ffmpeg_transcode_command(ffmpeg, source, encoder),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    if proc.stdout is None:
+        return None
+
+    def generate():
+        try:
+            while True:
+                chunk = proc.stdout.read(64 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+            proc.stdout.close()
+
+    return StreamingResponse(
+        generate(),
+        media_type="video/mp4",
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
+
+
+def _delete_local(targets: list[Path], owner_dir: Path) -> int:
+    """Delete the given files, only inside owner_dir. Returns how many."""
+    deleted = 0
+    owner_resolved = owner_dir.resolve()
+    for target in dict.fromkeys(targets):
+        try:
+            resolved = target.resolve()
+            if resolved.is_relative_to(owner_resolved) and resolved.is_file():
+                resolved.unlink(missing_ok=True)
+                deleted += 1
+        except OSError as exc:
+            print(f"[web] could not delete local media {target}: {exc}", file=sys.stderr, flush=True)
+    return deleted
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -234,8 +283,9 @@ def get_pipeline(state: AppState) -> Any:
         if state.pipeline is None:
             # Start the single inference worker (latest-wins queue=1) so the
             # web path drops stale frames under load instead of backlogging.
-            state.pipeline = build_pipeline(state.config).start()
-        return state.pipeline
+            state.pipeline = build_pipeline(state.config)
+        # start() is a no-op while running and revives a worker that died on an error.
+        return state.pipeline.start()
 
 
 def make_frame_service(state: AppState, user: User, pipeline: Any) -> FrameService:
@@ -243,7 +293,11 @@ def make_frame_service(state: AppState, user: User, pipeline: Any) -> FrameServi
     thresholds = state.config.get("thresholds", {}) or {}
     recording_cfg = state.config.get("recording", {}) or {}
     event_writer = (
-        PostgresEventWriter(state.database_url, username=user.username)
+        PostgresEventWriter(
+            state.database_url,
+            username=user.username,
+            storage_owner=state.owner_output_dir.name,
+        )
         if state.database_url
         else None
     )
@@ -275,237 +329,11 @@ def make_frame_service(state: AppState, user: User, pipeline: Any) -> FrameServi
     )
 
 
-def _now_iso() -> str:
-    from datetime import datetime, timezone
-
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
 def _public_job(job: dict, include_events: bool = True) -> dict:
     out = {k: v for k, v in job.items() if not str(k).startswith("_")}
     if not include_events:
         out.pop("events", None)
     return out
-
-
-def _db_create_job(state: AppState, job: dict) -> None:
-    if not state.database_url:
-        return
-    import psycopg
-
-    with closing(psycopg.connect(state.database_url)) as conn:
-        with conn:
-            with conn.cursor() as cur:
-                cur.execute(_CREATE_ANALYSIS_JOBS)
-                cur.execute(
-                    "INSERT INTO analysis_jobs (id, user_id, filename, status) "
-                    "SELECT %s, id, %s, %s FROM users WHERE username = %s "
-                    "ON CONFLICT (id) DO NOTHING",
-                    (job["id"], job["filename"], job["status"], job["username"]),
-                )
-
-
-def _db_update_job(state: AppState, job_id: str, **fields) -> None:
-    if not state.database_url or not fields:
-        return
-    allowed = {"status", "progress", "error", "summary", "started_at", "finished_at", "storage_path", "output_storage_path"}
-    items = [(k, v) for k, v in fields.items() if k in allowed]
-    if not items:
-        return
-    import psycopg
-    from psycopg.types.json import Jsonb
-
-    assignments = ", ".join(f"{key} = %s" for key, _ in items)
-    params = [Jsonb(v) if key == "summary" else v for key, v in items]
-    params.append(job_id)
-    with closing(psycopg.connect(state.database_url)) as conn:
-        with conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    f"UPDATE analysis_jobs SET {assignments} WHERE id = %s", params
-                )
-
-
-def _db_delete_job_events(state: AppState, job_id: str, username: str) -> None:
-    if not state.database_url:
-        return
-    import psycopg
-
-    with closing(psycopg.connect(state.database_url)) as conn:
-        with conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "DELETE FROM events WHERE job_id = %s AND user_id = "
-                    "(SELECT id FROM users WHERE username = %s)",
-                    (job_id, username),
-                )
-
-
-def _db_delete_job(state: AppState, job_id: str, username: str) -> None:
-    if not state.database_url:
-        return
-    import psycopg
-
-    with closing(psycopg.connect(state.database_url)) as conn:
-        with conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "DELETE FROM analysis_jobs WHERE id = %s AND user_id = "
-                    "(SELECT id FROM users WHERE username = %s)",
-                    (job_id, username),
-                )
-
-
-def _run_analysis_job(state: AppState, job: dict) -> None:
-    def update(**fields) -> None:
-        with state.jobs_lock:
-            job.update(fields)
-        try:
-            _db_update_job(state, job["id"], **fields)
-        except Exception as exc:
-            print(f"[analysis] job DB update failed: {exc}", file=sys.stderr, flush=True)
-
-    update(status="processing", started_at=_now_iso(), progress=0, error="")
-
-    writer = None
-    if state.database_url:
-        try:
-            writer = PostgresEventWriter(
-                state.database_url,
-                username=job["username"],
-                job_id=job["id"],
-                source="upload",
-            )
-        except Exception as exc:
-            print(f"[analysis] event writer unavailable: {exc}", file=sys.stderr, flush=True)
-
-    def on_event(payload: dict) -> None:
-        with state.jobs_lock:
-            job.setdefault("events", []).append(payload)
-        if writer is not None:
-            try:
-                writer(payload)
-            except Exception as exc:
-                print(f"[analysis] event DB insert failed: {exc}", file=sys.stderr, flush=True)
-
-    last_progress = -1
-
-    def on_progress(percent: int) -> None:
-        nonlocal last_progress
-        if percent != last_progress:
-            last_progress = percent
-            update(progress=int(percent))
-
-    temp_path = job.get("_temp_path")
-    output_path = (
-        Path(temp_path).with_name(f"{job['id']}-out.mp4") if temp_path else None
-    )
-    output_storage_path = ""
-    uploader = None
-    lock_held = False
-    try:
-        if job.get("_cancel_requested"):
-            raise AnalysisCancelled("cancelled by user")
-        # One GPU pipeline: a live session and a video analysis never run at
-        # the same time, so the shared YOLO tracker cannot mix track IDs
-        # between the camera stream and the uploaded video.
-        while not state.session_lock.acquire(timeout=0.5):
-            if job.get("_cancel_requested"):
-                raise AnalysisCancelled("cancelled by user")
-        lock_held = True
-        pipeline = state.analysis_pipeline or get_pipeline(state)
-        inference_cfg = state.config.get("inference", {}) or {}
-        thresholds = state.config.get("thresholds", {}) or {}
-        summary, _payloads = analyze_video_file(
-            temp_path,
-            pipeline,
-            thresholds=thresholds,
-            kpt_conf=float(inference_cfg.get("kpt_conf", 0.5)),
-            beh_kpt_conf=float(thresholds.get("kpt_conf", inference_cfg.get("kpt_conf", 0.5))),
-            track_cfg=state.config.get("tracking", {}) or {},
-            events_cfg=state.config.get("events", {}) or {},
-            target_fps=state.analysis_target_fps,
-            on_event=on_event,
-            progress=on_progress,
-            should_cancel=lambda: bool(job.get("_cancel_requested")),
-            output_path=output_path,
-        )
-        # Inference is done; the upload below does not need the GPU.
-        state.session_lock.release()
-        lock_held = False
-        if job.get("_cancel_requested"):
-            raise AnalysisCancelled("cancelled by user")
-        # Retain only the annotated output video (like live clips), uploaded
-        # after processing completes; the raw upload is never kept.
-        if (
-            state.supabase_url
-            and state.service_role_key
-            and output_path is not None
-            and Path(output_path).is_file()
-        ):
-            uploader = SupabaseStorageUploader(
-                state.supabase_url, state.service_role_key, state.storage_bucket
-            )
-            stem = Path(job.get("filename") or "video").stem or "video"
-            output_storage_path = f"{job['username']}/outputs/{job['id']}/{stem}-annotated.mp4"
-            if uploader.upload_file(output_path, output_storage_path):
-                update(output_storage_path=output_storage_path)
-            else:
-                print(f"[analysis] annotated output not retained (upload failed): {output_storage_path}", file=sys.stderr, flush=True)
-                output_storage_path = ""
-            if job.get("_cancel_requested"):
-                raise AnalysisCancelled("cancelled by user")
-        update(status="done", progress=100, summary=summary, finished_at=_now_iso())
-    except AnalysisCancelled:
-        # Discard partial results (DB rows + retained output) on cancel.
-        with state.jobs_lock:
-            job["events"] = []
-        try:
-            _db_delete_job_events(state, job["id"], job["username"])
-        except Exception as exc:
-            print(f"[analysis] job-event cleanup failed: {exc}", file=sys.stderr, flush=True)
-        if output_storage_path and uploader is not None:
-            try:
-                uploader.delete_objects([output_storage_path])
-            except Exception as exc:
-                print(f"[analysis] retained-output cleanup failed: {exc}", file=sys.stderr, flush=True)
-        update(status="cancelled", summary=None, error="", finished_at=_now_iso())
-    except Exception as exc:
-        import traceback
-
-        traceback.print_exc()
-        update(status="failed", error=str(exc), finished_at=_now_iso())
-    finally:
-        if lock_held:
-            state.session_lock.release()
-        for staged in (temp_path, output_path):
-            if staged:
-                try:
-                    Path(staged).unlink(missing_ok=True)
-                except OSError:
-                    pass
-
-
-def _analysis_worker_loop(state: AppState) -> None:
-    while True:
-        job_id = state.job_queue.get()
-        if job_id is None:
-            break
-        with state.jobs_lock:
-            job = state.jobs.get(job_id)
-        if job is not None:
-            _run_analysis_job(state, job)
-
-
-def _ensure_analysis_worker(state: AppState) -> None:
-    with state.jobs_lock:
-        if state._analysis_thread is not None and state._analysis_thread.is_alive():
-            return
-        thread = threading.Thread(
-            target=_analysis_worker_loop, args=(state,), name="video-analysis", daemon=True
-        )
-        state._analysis_thread = thread
-        thread.start()
 
 
 class LoginRequest(BaseModel):
@@ -567,6 +395,10 @@ def create_app(
         analysis_target_fps=float(web_cfg.get("analysis_target_fps", 10)),
         analysis_max_queued=int(web_cfg.get("analysis_max_queued", 10)),
     )
+    try:
+        _restore_analysis_jobs(state)
+    except Exception as exc:
+        print(f"[analysis] could not restore jobs from database: {exc}", file=sys.stderr, flush=True)
 
     app = FastAPI(title="LiveComputerVision Web")
     app.state.lcv = state
@@ -805,26 +637,18 @@ def create_app(
                 raise HTTPException(status_code=502, detail="database clear failed; log kept")
 
         owner_dir.mkdir(parents=True, exist_ok=True)
-        if state.database_url:
-            # Database-primary mode: local log files should not exist; remove
-            # any legacy copies instead of recreating empty ones.
-            (owner_dir / "events.jsonl").unlink(missing_ok=True)
-            (owner_dir / "events.csv").unlink(missing_ok=True)
-        else:
-            (owner_dir / "events.jsonl").write_text("", encoding="utf-8")
-            with open(owner_dir / "events.csv", "w", newline="", encoding="utf-8") as handle:
-                csv.DictWriter(handle, fieldnames=CSV_FIELDS).writeheader()
+        with LOG_FILE_LOCK:
+            if state.database_url:
+                # Database-primary mode: local log files should not exist; remove
+                # any legacy copies instead of recreating empty ones.
+                (owner_dir / "events.jsonl").unlink(missing_ok=True)
+                (owner_dir / "events.csv").unlink(missing_ok=True)
+            else:
+                (owner_dir / "events.jsonl").write_text("", encoding="utf-8")
+                with open(owner_dir / "events.csv", "w", newline="", encoding="utf-8") as handle:
+                    csv.DictWriter(handle, fieldnames=CSV_FIELDS).writeheader()
 
-        deleted_files = 0
-        owner_resolved = owner_dir.resolve()
-        for target in dict.fromkeys(local_targets):
-            try:
-                resolved = target.resolve()
-                if resolved.is_relative_to(owner_resolved) and resolved.is_file():
-                    resolved.unlink(missing_ok=True)
-                    deleted_files += 1
-            except OSError as exc:
-                print(f"[web] could not delete local media {target}: {exc}", file=sys.stderr, flush=True)
+        deleted_files = _delete_local(local_targets, owner_dir)
 
         if storage_keys and state.supabase_url and state.service_role_key:
             SupabaseStorageUploader(
@@ -865,7 +689,7 @@ def create_app(
                             isinstance(parsed, dict)
                             and str(parsed.get("snapshot_path", "")) == snap_path
                             and str(parsed.get("clip_path", "")) == clip_path
-                            and int(parsed.get("track_id", -1) or -1) == int(track_id)
+                            and str(parsed.get("track_id", "")) == str(track_id)
                             and str(parsed.get("behavior", "")) == behavior
                         ):
                             removed = True
@@ -898,19 +722,6 @@ def create_app(
                         except Exception as exc:
                             print(f"[web] csv rewrite after delete failed: {exc}", file=sys.stderr, flush=True)
                         break
-
-        def delete_local_files() -> int:
-            deleted = 0
-            owner_resolved = owner_dir.resolve()
-            for target in dict.fromkeys(local_targets):
-                try:
-                    resolved = target.resolve()
-                    if resolved.is_relative_to(owner_resolved) and resolved.is_file():
-                        resolved.unlink(missing_ok=True)
-                        deleted += 1
-                except OSError as exc:
-                    print(f"[web] could not delete local media {target}: {exc}", file=sys.stderr, flush=True)
-            return deleted
 
         deleted = False
         if state.database_url:
@@ -954,7 +765,8 @@ def create_app(
                         storage_keys.append(str(snap_key))
                     if clip_key:
                         storage_keys.append(str(clip_key))
-                    remove_local_entries(str(snap_path or ""), str(clip_path or ""), track_id, str(behavior or ""))
+                    with LOG_FILE_LOCK:
+                        remove_local_entries(str(snap_path or ""), str(clip_path or ""), track_id, str(behavior or ""))
                     deleted = True
 
         if not deleted:
@@ -983,20 +795,23 @@ def create_app(
                         storage_keys.append(
                             storage_key_for_local_path(raw, owner_dir.name or "owner")
                         )
-            remove_local_entries(
-                snap_path, clip_path, matched.get("track_id", 0), str(matched.get("behavior", ""))
-            )
+            with LOG_FILE_LOCK:
+                remove_local_entries(
+                    snap_path, clip_path, matched.get("track_id", 0), str(matched.get("behavior", ""))
+                )
             deleted = True
 
-        deleted_files = delete_local_files()
+        deleted_files = _delete_local(local_targets, owner_dir)
         if storage_keys and state.supabase_url and state.service_role_key:
             SupabaseStorageUploader(
                 state.supabase_url, state.service_role_key, state.storage_bucket
             ).delete_objects(storage_keys)
         return {"ok": True, "id": event_id, "deleted_local_files": deleted_files}
 
+    # Plain `def`: FastAPI runs it in a worker thread, so the file write, video
+    # probe and database insert do not stall the live stream's event loop.
     @app.post("/api/analysis")
-    async def upload_analysis(request: Request, file: UploadFile = File(...)) -> JSONResponse:
+    def upload_analysis(request: Request, file: UploadFile = File(...)) -> JSONResponse:
         """Upload a video for offline behavior analysis (results only: the
         temporary file is deleted after processing, nothing is kept)."""
         user = current_user(request)
@@ -1013,7 +828,7 @@ def create_app(
         try:
             with temp_path.open("wb") as out:
                 while True:
-                    chunk = await file.read(1024 * 1024)
+                    chunk = file.file.read(1024 * 1024)
                     if not chunk:
                         break
                     size += len(chunk)
@@ -1024,7 +839,7 @@ def create_app(
             temp_path.unlink(missing_ok=True)
             raise
         finally:
-            await file.close()
+            file.file.close()
 
         # Probe duration/codec before queueing.
         import cv2
@@ -1062,7 +877,7 @@ def create_app(
             _db_create_job(state, job)
         except Exception as exc:
             print(f"[analysis] job DB record failed (memory only): {exc}", file=sys.stderr, flush=True)
-        _ensure_analysis_worker(state)
+        _ensure_analysis_worker(state, lambda: get_pipeline(state))
         state.job_queue.put(job_id)
         return JSONResponse(_public_job(job), status_code=202)
 
@@ -1148,40 +963,9 @@ def create_app(
         if not signed:
             raise HTTPException(status_code=404, detail="video object not found in storage")
         if request.query_params.get("stream") == "1":
-            encoder = _ffmpeg_video_encoder()
-            ffmpeg = shutil.which("ffmpeg")
-            if encoder and ffmpeg:
-                command = [
-                    ffmpeg, "-v", "error", "-i", signed,
-                    "-an", "-c:v", encoder, "-preset", "veryfast", "-crf", "23",
-                    "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-                    "-f", "mp4", "-",
-                ]
-                proc = subprocess.Popen(
-                    command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-                )
-                if proc.stdout is not None:
-
-                    def generate():
-                        try:
-                            while True:
-                                chunk = proc.stdout.read(64 * 1024)
-                                if not chunk:
-                                    break
-                                yield chunk
-                        finally:
-                            if proc.poll() is None:
-                                proc.terminate()
-                            try:
-                                proc.stdout.close()
-                            except Exception:
-                                pass
-
-                    return StreamingResponse(
-                        generate(),
-                        media_type="video/mp4",
-                        headers={"Content-Disposition": f'inline; filename="{Path(storage_path).name}"'},
-                    )
+            streamed = _transcode_response(signed, Path(storage_path).name)
+            if streamed is not None:
+                return streamed
         return RedirectResponse(signed, status_code=307)
 
     @app.get("/api/files/{file_path:path}")
@@ -1198,47 +982,12 @@ def create_app(
             target.suffix.lower() == ".mp4" and request.query_params.get("stream") == "1"
         )
 
-        def transcode_response(source: str, filename: str):
-            """Stream a transcoded H.264 MP4 from a path/URL, or None."""
-            encoder = _ffmpeg_video_encoder()
-            ffmpeg = shutil.which("ffmpeg")
-            if not encoder or not ffmpeg:
-                return None
-            command = [
-                ffmpeg, "-v", "error", "-i", source,
-                "-an", "-c:v", encoder, "-preset", "veryfast", "-crf", "23",
-                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-                "-f", "mp4", "-",
-            ]
-            proc = subprocess.Popen(
-                command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-            )
-            if proc.stdout is None:
-                return None
-
-            def generate():
-                try:
-                    while True:
-                        chunk = proc.stdout.read(64 * 1024)
-                        if not chunk:
-                            break
-                        yield chunk
-                finally:
-                    if proc.poll() is None:
-                        proc.terminate()
-
-            return StreamingResponse(
-                generate(),
-                media_type="video/mp4",
-                headers={"Content-Disposition": f'inline; filename="{filename}"'},
-            )
-
         if target.is_file():
             # Browser playback: ?stream=1 transcodes (older mp4v clips) to
             # H.264 MP4 on the fly via ffmpeg when available; otherwise the
             # original file is served as-is (new clips are recorded H.264-first).
             if want_stream:
-                streamed = transcode_response(str(target), target.name)
+                streamed = _transcode_response(str(target), target.name)
                 if streamed is not None:
                     return streamed
             return FileResponse(target)
@@ -1253,7 +1002,7 @@ def create_app(
             ).signed_url(storage_key)
             if signed:
                 if want_stream:
-                    streamed = transcode_response(signed, target.name)
+                    streamed = _transcode_response(signed, target.name)
                     if streamed is not None:
                         return streamed
                 return RedirectResponse(signed, status_code=307)
@@ -1261,6 +1010,17 @@ def create_app(
 
     @app.websocket("/ws/stream")
     async def stream(websocket: WebSocket) -> None:
+        # CORS does not cover WebSockets: with SameSite=None cookies any site
+        # could open this as the owner. Browsers always send Origin; allow our
+        # own host or a configured frontend origin.
+        origin = websocket.headers.get("origin")
+        if (
+            origin
+            and origin not in state.cors_origins
+            and urlparse(origin).netloc != websocket.headers.get("host")
+        ):
+            await websocket.close(code=4403)
+            return
         token = websocket.cookies.get(COOKIE_NAME, "")
         user = auth.user_for_token(token)
         if user is None:

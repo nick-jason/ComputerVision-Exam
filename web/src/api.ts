@@ -178,12 +178,6 @@ export function fileUrl(path: string | null | undefined): string | undefined {
   return `${API_BASE}${path}`;
 }
 
-/** Clip URL that asks the server to transcode to browser-playable H.264. */
-export function streamFileUrl(path: string | null | undefined): string | undefined {
-  const url = fileUrl(path);
-  return url ? `${url}?stream=1` : undefined;
-}
-
 export function streamUrl(): string {
   const configured = import.meta.env.VITE_WS_URL;
   if (configured) return configured;

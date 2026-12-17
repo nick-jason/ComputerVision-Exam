@@ -63,7 +63,9 @@ def main() -> int:
             except json.JSONDecodeError:
                 continue
 
-    writer = PostgresEventWriter(database_url, username=args.username)
+    # Same bucket prefix the live server uploads under (the events folder name).
+    storage_owner = Path(args.events_dir).name or "owner"
+    writer = PostgresEventWriter(database_url, username=args.username, storage_owner=storage_owner)
     inserted = skipped = 0
     for row in rows:
         if writer(row):
@@ -86,7 +88,7 @@ def main() -> int:
                 raw = str(row.get(field, "") or "")
                 if not raw:
                     continue
-                if uploader.upload_file(raw, storage_key_for_local_path(raw, args.username)):
+                if uploader.upload_file(raw, storage_key_for_local_path(raw, storage_owner)):
                     uploaded += 1
                 else:
                     missing += 1

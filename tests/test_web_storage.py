@@ -44,7 +44,7 @@ class TestUploader(unittest.TestCase):
         calls = []
 
         def fake_post(url, headers=None, data=None, timeout=None):
-            calls.append((url, headers, data))
+            calls.append((url, headers, data.read()))
             return SimpleNamespace(status_code=201)
 
         uploader = SupabaseStorageUploader(

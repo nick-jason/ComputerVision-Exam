@@ -21,6 +21,10 @@ CSV_FIELDS = [
     "clip_path",
 ]
 
+# Guards events.csv/jsonl across the logger and the web server's delete routes,
+# which rewrite those files while a live session may be appending.
+LOG_FILE_LOCK = threading.RLock()
+
 
 def _bbox_csv(bbox) -> str:
     return ";".join(f"{float(v):.0f}" for v in bbox[:4])
@@ -42,8 +46,8 @@ class EventLogger:
     ) -> None:
         self.enabled = bool(enabled)
         # Optional callable(payload_dict) for writing rows to a database
-        # (web Stage 2). With db_only=True rows go to the database only --
-        # no local CSV/JSONL is written, even if an insert fails (logged).
+        # (web Stage 2). With db_only=True rows go to the database only; a
+        # local CSV/JSONL row is written just when an insert fails.
         # Failures are logged, never raised into recording.
         self._db_writer = db_writer
         self._db_only = bool(db_only and db_writer is not None)
@@ -131,7 +135,7 @@ class EventLogger:
                 # A failed insert must not drop the event: fall through and
                 # keep the local CSV/JSONL row as the fallback.
                 print(f"[logger] db writer failed, keeping local row: {exc}", file=sys.stderr, flush=True)
-        with self._lock:
+        with LOG_FILE_LOCK:
             self.output_dir.mkdir(parents=True, exist_ok=True)
             if not self.csv_path.exists():
                 with open(self.csv_path, "w", newline="", encoding="utf-8") as handle:

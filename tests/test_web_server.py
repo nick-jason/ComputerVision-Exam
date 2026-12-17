@@ -93,7 +93,9 @@ class TestEventsApi(unittest.TestCase):
         self.app = create_app(
             config,
             auth,
-            service_factory=lambda user: SimpleNamespace(record_enabled=False),
+            service_factory=lambda user: SimpleNamespace(
+                record_enabled=False, poll_result=lambda after_seq: None
+            ),
             analysis_pipeline=FakeAnalysisPipeline(),
         )
 
@@ -169,6 +171,43 @@ class TestEventsApi(unittest.TestCase):
             )
             self.assertFalse((self.owner_dir / "snapshots" / "a.jpg").exists())
             self.assertFalse((self.owner_dir / "clips" / "a.mp4").exists())
+
+    def test_stream_rejects_foreign_origin(self):
+        from starlette.websockets import WebSocketDisconnect
+
+        with TestClient(self.app) as client:
+            with self.assertRaises(WebSocketDisconnect) as foreign:
+                with client.websocket_connect(
+                    "/ws/stream", headers={"origin": "https://evil.example"}
+                ):
+                    pass
+            self.assertEqual(foreign.exception.code, 4403)
+            # Same host passes the origin check and reaches the login check.
+            with self.assertRaises(WebSocketDisconnect) as same:
+                with client.websocket_connect(
+                    "/ws/stream", headers={"origin": "http://testserver"}
+                ):
+                    pass
+            self.assertEqual(same.exception.code, 4401)
+
+    def test_showcase_session_expires(self):
+        self.app.state.lcv.showcase_max_s = 0.01
+        with TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "showcase", "password": "showcase-pass"})
+            with client.websocket_connect("/ws/stream") as ws:
+                self.assertEqual(ws.receive_json()["status"], "ready")
+                time.sleep(0.05)
+                ws.send_bytes(b"frame")
+                self.assertEqual(ws.receive_json()["error"], "session_expired")
+
+    def test_get_pipeline_revives_dead_worker(self):
+        from server import get_pipeline
+
+        state = self.app.state.lcv
+        state.pipeline = mock.Mock()
+        state.pipeline.start.return_value = state.pipeline
+        self.assertIs(get_pipeline(state), state.pipeline)
+        state.pipeline.start.assert_called_once()
 
     def _video_bytes(self) -> bytes:
         import cv2
@@ -363,6 +402,169 @@ class TestEventLogExcludesUploads(unittest.TestCase):
         self.assertTrue(event_sql)
         for sql in event_sql:
             self.assertIn("<> 'upload'", sql)
+
+
+class _RestoreCursor:
+    """Fake cursor: returns finished + stale jobs, and upload events."""
+
+    def __init__(self):
+        self._sql = ""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params=None):
+        self._sql = sql
+
+    def fetchall(self):
+        if "analysis_jobs" in self._sql:
+            return [
+                (
+                    "22222222-2222-2222-2222-222222222222",
+                    "owner",
+                    "clip.mp4",
+                    "done",
+                    100,
+                    "",
+                    {
+                        "frames_processed": 10,
+                        "duration_s": 5.0,
+                        "by_behavior": {"phone_use": {"count": 1, "duration_s": 2.0}},
+                    },
+                    "",
+                    "owner/outputs/22222222-2222-2222-2222-222222222222/clip-annotated.mp4",
+                    datetime.datetime(2026, 12, 9, 11, 0, 0, tzinfo=datetime.timezone.utc),
+                    datetime.datetime(2026, 12, 9, 11, 0, 1, tzinfo=datetime.timezone.utc),
+                    datetime.datetime(2026, 12, 9, 11, 0, 5, tzinfo=datetime.timezone.utc),
+                ),
+                (
+                    "33333333-3333-3333-3333-333333333333",
+                    "owner",
+                    "stale.mp4",
+                    "processing",
+                    40,
+                    "",
+                    None,
+                    "",
+                    "",
+                    datetime.datetime(2026, 12, 9, 11, 1, 0, tzinfo=datetime.timezone.utc),
+                    None,
+                    None,
+                ),
+            ]
+        if "FROM events" in self._sql:
+            return [
+                (
+                    "22222222-2222-2222-2222-222222222222",
+                    "phone_use",
+                    1,
+                    0.9,
+                    2.0,
+                    [0, 0, 10, 10],
+                    datetime.datetime(2026, 12, 9, 11, 0, 0, tzinfo=datetime.timezone.utc),
+                    datetime.datetime(2026, 12, 9, 11, 0, 2, tzinfo=datetime.timezone.utc),
+                )
+            ]
+        return []
+
+
+class _RestoreConn:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def close(self):
+        pass
+
+    def cursor(self):
+        return _RestoreCursor()
+
+
+class TestAnalysisRestore(unittest.TestCase):
+    """Finished analysis jobs survive a server restart via the database."""
+
+    DONE_ID = "22222222-2222-2222-2222-222222222222"
+    STALE_ID = "33333333-3333-3333-3333-333333333333"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name)
+        auth = UserStore(root / "auth.db")
+        auth.ensure_user("owner", "owner-pass", "owner")
+        config = {
+            "web": {},
+            "inference": {},
+            "thresholds": {},
+            "tracking": {},
+            "events": {},
+            "alerts": {},
+            "recording": {"output_dir": str(root / "events")},
+        }
+        fake_psycopg = SimpleNamespace(connect=lambda dsn: _RestoreConn())
+        with mock.patch.dict(
+            os.environ, {"SUPABASE_DATABASE_URL": "fake-dsn"}
+        ), mock.patch.dict(sys.modules, {"psycopg": fake_psycopg}):
+            self.app = create_app(
+                config,
+                auth,
+                service_factory=lambda user: SimpleNamespace(record_enabled=False),
+                analysis_pipeline=FakeAnalysisPipeline(),
+            )
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_finished_job_restored_with_summary_and_events(self):
+        with TestClient(self.app) as client:
+            login = client.post(
+                "/api/login", json={"username": "owner", "password": "owner-pass"}
+            )
+            self.assertEqual(login.status_code, 200)
+
+            jobs = client.get("/api/analysis").json()["jobs"]
+            self.assertEqual([j["id"] for j in jobs], [self.DONE_ID])
+
+            detail_resp = client.get(f"/api/analysis/{self.DONE_ID}")
+            self.assertEqual(detail_resp.status_code, 200, detail_resp.text)
+            detail = detail_resp.json()
+            self.assertEqual(detail["status"], "done")
+            self.assertEqual(detail["filename"], "clip.mp4")
+            self.assertEqual(detail["summary"]["frames_processed"], 10)
+            self.assertEqual(len(detail["events"]), 1)
+            event = detail["events"][0]
+            self.assertEqual(event["behavior"], "phone_use")
+            self.assertEqual(event["track_id"], 1)
+            self.assertTrue(event["timestamp"].startswith("2026-12-09T11:00:00"))
+
+            # Stale in-progress rows from a crashed run are not restored.
+            self.assertEqual(client.get(f"/api/analysis/{self.STALE_ID}").status_code, 404)
+
+
+class TestTranscodeCommand(unittest.TestCase):
+    """libopenh264 rejects x264-only flags, so the command must differ."""
+
+    def test_x264_uses_preset_and_crf(self):
+        from server import _ffmpeg_transcode_command
+
+        cmd = _ffmpeg_transcode_command("ffmpeg", "in.mp4", "libx264")
+        self.assertEqual(cmd[cmd.index("-c:v") + 1], "libx264")
+        self.assertIn("-preset", cmd)
+        self.assertIn("-crf", cmd)
+        self.assertEqual(cmd[-1], "-")
+
+    def test_openh264_uses_bitrate_not_x264_flags(self):
+        from server import _ffmpeg_transcode_command
+
+        cmd = _ffmpeg_transcode_command("ffmpeg", "in.mp4", "libopenh264")
+        self.assertEqual(cmd[cmd.index("-c:v") + 1], "libopenh264")
+        self.assertNotIn("-preset", cmd)
+        self.assertNotIn("-crf", cmd)
+        self.assertIn("-b:v", cmd)
 
 
 class BlockingPipeline(FakeAnalysisPipeline):

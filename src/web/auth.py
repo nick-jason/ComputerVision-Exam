@@ -24,6 +24,7 @@ from typing import Optional
 
 _ITERATIONS = 600_000
 _SALT_BYTES = 16
+_SESSION_CACHE_S = 30.0
 
 
 @dataclass(slots=True)
@@ -227,6 +228,15 @@ class PostgresUserStore:
         self._dsn = database_url
         self._lock = threading.Lock()
         self._schema_ready = False
+        # token hash -> (cached until, user). Saves a TLS connection per request.
+        # shortcut: single process only, and a change made directly in the
+        # database takes up to _SESSION_CACHE_S to apply.
+        self._sessions: dict[str, tuple[float, User]] = {}
+        self._revocations = 0
+
+    def _forget_sessions(self) -> None:
+        self._revocations += 1
+        self._sessions.clear()
 
     @contextmanager
     def _connection(self):
@@ -298,6 +308,7 @@ class PostgresUserStore:
                         "(SELECT id FROM users WHERE username = %s)",
                         (username,),
                     )
+        self._forget_sessions()
 
     def get_user(self, username: str) -> Optional[User]:
         with self._connection() as conn:
@@ -368,6 +379,11 @@ class PostgresUserStore:
         if not token:
             return None
         now = datetime.now(timezone.utc)
+        key = _token_hash(token)
+        cached = self._sessions.get(key)
+        if cached is not None and time.monotonic() < cached[0]:
+            return cached[1]
+        revocations = self._revocations
         with self._connection() as conn:
             self._ensure_schema(conn)
             with conn.cursor() as cur:
@@ -387,7 +403,12 @@ class PostgresUserStore:
                         (_token_hash(token),),
                     )
                     return None
-        return User(username, role, enabled)
+        user = User(username, role, enabled)
+        # Skip caching if a logout/disable happened while we were reading.
+        if revocations == self._revocations:
+            ttl = min(_SESSION_CACHE_S, (expires_at - now).total_seconds())
+            self._sessions[key] = (time.monotonic() + ttl, user)
+        return user
 
     def delete_session(self, token: str) -> None:
         if not token:
@@ -398,6 +419,7 @@ class PostgresUserStore:
                 cur.execute(
                     "DELETE FROM sessions WHERE token_hash = %s", (_token_hash(token),)
                 )
+        self._forget_sessions()
 
 
 def make_user_store(sqlite_path, database_url: Optional[str] = None):

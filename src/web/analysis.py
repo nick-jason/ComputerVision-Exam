@@ -59,6 +59,7 @@ def analyze_video_file(
     progress: Optional[Callable[[int], None]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
     output_path: Optional[str | Path] = None,
+    max_duration_s: float = 0.0,
 ) -> tuple[dict, list[dict]]:
     """Analyze one video file. Returns (summary, event_payloads)."""
     global _OUTPUT_CODEC
@@ -159,6 +160,10 @@ def analyze_video_file(
             if not ok or frame is None:
                 continue
             t = index / fps
+            # The upload check trusts the container's frame count, which
+            # browser WebM files often leave at 0; enforce the limit here too.
+            if max_duration_s > 0 and t > max_duration_s:
+                raise ValueError("video too long")
             last_t = t
             payload = service.process(
                 frame,
