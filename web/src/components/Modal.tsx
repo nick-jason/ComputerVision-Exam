@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
+import { Icon } from "./Icon";
 
 const FOCUSABLE =
   "button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])";
@@ -62,8 +63,8 @@ export function Modal({ title, onClose, children, narrow }: { title: string; onC
       >
         <div className="viewer-head">
           <strong>{title}</strong>
-          <button type="button" className="secondary-btn" onClick={onClose}>
-            Close
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close" title="Close">
+            <Icon name="x" />
           </button>
         </div>
         {children}
@@ -97,8 +98,11 @@ export function ConfirmDialog(props: {
           <input name="typed" autoFocus placeholder={`Type ${props.requireText}`} autoComplete="off" />
         )}
         <div className="events-actions confirm-actions">
-          <button type="button" className="secondary-btn" onClick={props.onClose}>Cancel</button>
-          <button type="submit" className="danger-btn">{props.confirmLabel}</button>
+          <button type="button" className="secondary-btn tone tone-slate" onClick={props.onClose}>Cancel</button>
+          <button type="submit" className="danger-btn">
+            <Icon name="trash" size={16} />
+            {props.confirmLabel}
+          </button>
         </div>
       </form>
     </Modal>
