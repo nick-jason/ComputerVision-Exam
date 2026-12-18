@@ -237,8 +237,57 @@ class TestRecorder(unittest.TestCase):
             clip2 = recorder.start_clip("hand_to_body", 1, 3.5, wall_at(0.5))
             clip_other_track = recorder.start_clip("head_motion", 2, 3.5, wall_at(0.5))
             self.assertEqual(clip1, clip2)  # same track, still recording
-            self.assertNotEqual(clip1, clip_other_track)
+            self.assertEqual(clip1, clip_other_track)  # same footage, one file
             self.assertTrue(recorder.stop())
+
+    def test_finished_clip_is_reused_only_if_it_covers_the_event_start(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder = Recorder(output_dir=tmp, pre_roll_s=5.0, post_roll_s=3.0)
+            written = []
+            recorder._enqueue_write = written.append
+            frame = np.zeros((64, 64, 3), dtype=np.uint8)
+            first = ""
+            for i in range(21):  # t = 0 .. 10, step 0.5
+                recorder.add_frame(frame, i * 0.5)
+                if i == 4:
+                    first = recorder.start_clip("head_motion", 1, 2.0, BASE_WALL)  # ends at 5.0
+            self.assertFalse(recorder.is_recording)
+            self.assertEqual(recorder.start_clip("phone_use", 2, 4.0, wall_at(2)), first)
+            self.assertNotEqual(recorder.start_clip("phone_use", 2, 9.0, wall_at(7)), first)
+
+    def test_people_sharing_a_clip_keep_their_own_log_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logger = EventLogger(output_dir=tmp)
+            for track in (1, 2):
+                logger.log(
+                    FinishedEvent(
+                        "phone_use", track, BASE_WALL, wall_at(2), 2.0, 0.9,
+                        (0, 0, 10, 10), "", "same.mp4",
+                    )
+                )
+            self.assertEqual(logger.flush_pending_groups(), 2)
+
+
+class TestClipLengthCap(unittest.TestCase):
+    def test_long_event_clip_stops_at_15s_but_event_keeps_full_duration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder = Recorder(output_dir=tmp, pre_roll_s=5.0, post_roll_s=3.0, max_clip_s=15.0)
+            written = []
+            recorder._enqueue_write = written.append  # inspect frames, skip encoding
+            events = EventManager(onset_s={"phone_use": 0.0})
+            frame = np.zeros((64, 64, 3), dtype=np.uint8)
+            for i in range(81):  # t = 0 .. 40 s, step 0.5
+                t = i * 0.5
+                recorder.add_frame(frame, t)
+                events.update({1: {"phone_use": 0.9}}, t, wall_at(t), {1: (0, 0, 10, 10)})
+                if 10.0 <= t <= 30.0:  # repeated alerts keep extending the clip
+                    if t == 10.0 or recorder.is_recording:
+                        recorder.start_clip("phone_use", 1, t, BASE_WALL)
+            self.assertEqual(len(written), 1)
+            times = [ts for ts, _ in written[0].frames]
+            self.assertEqual(times[-1] - times[0], 15.0)
+            [finished] = events.flush_all(40.0, wall_at(40.0))
+            self.assertGreaterEqual(finished.duration_s, 39.0)
 
 
 class TestAlerter(unittest.TestCase):

@@ -17,8 +17,11 @@ import math
 from typing import Optional
 
 from ..geometry import (
+    HEAD_INDICES,
     LEFT_ANKLE,
     LEFT_EAR,
+    LEFT_ELBOW,
+    RIGHT_ELBOW,
     LEFT_HIP,
     LEFT_SHOULDER,
     NOSE,
@@ -71,6 +74,22 @@ def _sleep_posture(keypoints, kpt_conf: float) -> tuple[Optional[str], bool]:
         gap = (float(shoulder_center[1]) - float(head[1])) / scale
         if gap <= 0.12:
             return "head_down", True
+
+    # Head on the desk: the arms hide the whole face, elbows up by the shoulders.
+    if (
+        scale
+        and point(keypoints, LEFT_SHOULDER, kpt_conf) is not None
+        and point(keypoints, RIGHT_SHOULDER, kpt_conf) is not None
+        and all(point(keypoints, i, kpt_conf) is None for i in HEAD_INDICES)
+    ):
+        for index in (LEFT_ELBOW, RIGHT_ELBOW):
+            elbow = point(keypoints, index, kpt_conf)
+            if elbow is None:
+                continue
+            below = (float(elbow[1]) - float(shoulder_center[1])) / scale
+            sideways = abs(float(elbow[0]) - float(shoulder_center[0])) / scale
+            if -1.0 <= below <= 0.25 and sideways <= 1.5:
+                return "head_on_desk", True
 
     evaluable = shoulder_center is not None or head is not None
     return None, evaluable

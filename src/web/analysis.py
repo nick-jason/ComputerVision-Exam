@@ -17,6 +17,7 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
+from ..logger import EventLogger
 from ..models import DetectionBox, PoseDetection
 from ..overlay import draw_phone_boxes, draw_pose
 from ..recorder import Recorder
@@ -31,8 +32,8 @@ class AnalysisCancelled(Exception):
     """Raised when a running analysis is cancelled by the user."""
 
 
-def _event_payload(record) -> dict:
-    return {
+def _event_payload(record, flagging: bool = False) -> dict:
+    payload = {
         "timestamp": record.started_wall.isoformat(timespec="seconds"),
         "ended_at": record.ended_wall.isoformat(timespec="seconds"),
         "track_id": int(record.track_id),
@@ -43,6 +44,9 @@ def _event_payload(record) -> dict:
         "snapshot_path": "",
         "clip_path": "",
     }
+    if flagging:
+        payload["suspicious"] = bool(record.suspicious)
+    return payload
 
 
 def analyze_video_file(
@@ -60,8 +64,14 @@ def analyze_video_file(
     should_cancel: Optional[Callable[[], bool]] = None,
     output_path: Optional[str | Path] = None,
     max_duration_s: float = 0.0,
+    suspicion: Optional[dict] = None,
 ) -> tuple[dict, list[dict]]:
-    """Analyze one video file. Returns (summary, event_payloads)."""
+    """Analyze one video file. Returns (summary, event_payloads).
+
+    One person's events that overlap in time are reported as one row
+    (``a+b``), like the live log. With ``suspicion`` a row is flagged when the
+    person's points reach the threshold while one of its events is active;
+    there are no clips here, so the flag is how suspicious behavior stands out."""
     global _OUTPUT_CODEC
     capture = cv2.VideoCapture(str(path))
     if not capture.isOpened():
@@ -74,12 +84,26 @@ def analyze_video_file(
     step = max(1, int(round(fps / float(target_fps)))) if target_fps and target_fps > 0 else 1
 
     payloads: list[dict] = []
+    by_behavior: dict[str, dict] = {}  # counted per behavior, before merging
+    pending: dict[int, list] = {}  # track -> finished events
 
     def collect(record) -> None:
-        payload = _event_payload(record)
-        payloads.append(payload)
-        if on_event is not None:
-            on_event(payload)
+        bucket = by_behavior.setdefault(record.behavior, {"count": 0, "duration_s": 0.0})
+        bucket["count"] += 1
+        bucket["duration_s"] = round(bucket["duration_s"] + round(float(record.duration_s), 3), 3)
+        # shortcut: an event that ended before its person crossed the threshold
+        # stays unflagged (the live log links those); revisit if rows are missed.
+        pending.setdefault(int(record.track_id), []).append(record)
+
+    def flush_groups(force: bool = False) -> None:
+        """Emit a person's finished events once none of theirs is still active."""
+        busy = {tid for tid, _behavior in service.event_manager.active_events}
+        for track_id in [t for t in pending if force or t not in busy]:
+            group = pending.pop(track_id)
+            payload = _event_payload(EventLogger._merge(group), bool(suspicion))
+            payloads.append(payload)
+            if on_event is not None:
+                on_event(payload)
 
     service = FrameService(
         pipeline,
@@ -90,6 +114,7 @@ def analyze_video_file(
         track_cfg=track_cfg,
         events_cfg=events_cfg,
         on_finished_event=collect,
+        suspicion=suspicion,
     )
 
     start_wall = datetime.now()
@@ -171,6 +196,7 @@ def analyze_video_file(
                 now_perf=t,
                 wall_now=start_wall + timedelta(seconds=t),
             )
+            flush_groups()
             if output_path is not None:
                 open_writer(frame)
                 if writer is not None:
@@ -211,6 +237,7 @@ def analyze_video_file(
             last_t, start_wall + timedelta(seconds=last_t)
         ):
             collect(record)
+        flush_groups(force=True)
     finally:
         capture.release()
         if writer is not None:
@@ -238,16 +265,11 @@ def analyze_video_file(
                 pass
         service.close()
 
-    by_behavior: dict[str, dict] = {}
-    for payload in payloads:
-        bucket = by_behavior.setdefault(
-            payload["behavior"], {"count": 0, "duration_s": 0.0}
-        )
-        bucket["count"] += 1
-        bucket["duration_s"] = round(bucket["duration_s"] + float(payload["duration_s"]), 3)
     summary = {
         "frames_processed": processed,
         "duration_s": round(float(last_t), 3),
         "by_behavior": by_behavior,
     }
+    if suspicion:
+        summary["flagged"] = sum(1 for p in payloads if p.get("suspicious"))
     return summary, payloads

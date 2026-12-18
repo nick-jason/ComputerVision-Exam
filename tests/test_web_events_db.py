@@ -147,6 +147,22 @@ class TestDbOnlyLogger(unittest.TestCase):
             self.assertFalse((Path(tmp) / "events.jsonl").exists())
             self.assertFalse((Path(tmp) / "events.csv").exists())
 
+    def test_suspicious_flag_reaches_the_db_payload(self):
+        written = []
+        with tempfile.TemporaryDirectory() as tmp:
+            logger = EventLogger(
+                output_dir=tmp,
+                enabled=True,
+                db_writer=lambda payload: written.append(payload),
+                db_only=True,
+            )
+            logger.log(_finished_event())
+            flagged = _finished_event()
+            flagged.suspicious = True
+            logger.log(flagged)
+            self.assertEqual(written[0]["suspicious"], False)
+            self.assertEqual(written[1]["suspicious"], True)
+
     def test_db_failure_keeps_local_row_in_db_only_mode(self):
         attempts = []
 

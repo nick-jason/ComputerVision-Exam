@@ -44,12 +44,12 @@ display:                       # (M1)
 thresholds:                    # (M2 motion/hand rules, M3 phone/talking/interaction)
   kpt_conf: 0.5
   head_motion: 0.10           # x shoulder width over head_window_s
-  body_motion: 0.15           # x shoulder width/s over body_window_s
+  body_motion: 0.30           # x shoulder width/s over body_window_s
   hand_to_body: 0.35          # wrist within this x shoulder width of torso
   head_window_s: 0.5
   body_window_s: 0.5
   head_min_duration_s: 0.8     # movement must be sustained this long (excludes flicks)
-  body_min_duration_s: 0.8
+  body_min_duration_s: 1.5
   hand_hold_s: 1.0            # wrist must stay near body this long
   yaw_proxy: 0.25             # head-turn proxy delta that counts as head motion
   phone_near: 0.6             # x head size, point-to-box wrist/head distance (M3)
@@ -68,15 +68,13 @@ thresholds:                    # (M2 motion/hand rules, M3 phone/talking/interac
   walking_speed: 0.12         # bbox-center speed x bbox heights/s
   walking_gait: 0.6           # ankle-separation range x shoulder width
   head_turn: 0.35             # |head yaw proxy| held turned (looking at a neighbour)
-  head_turn_hold_s: 1.0
+  head_turn_hold_s: 0.8
   lean: 0.35                  # sideways lean x shoulder width
   lean_hold_s: 1.5
-  hands_hidden_hold_s: 3.0    # both wrists out of sight (under the desk)
+  hands_hidden_hold_s: 2.0    # both wrists out of sight (under the desk)
   stand_rise: 0.6             # shoulders this many shoulder widths above seated level
   hand_raise_hold_s: 1.0
-  # Rules that run. head_turn / lean / hands_hidden are too common in a normal
-  # session, so they stay off until enabled here.
-  rules: [head_motion, body_motion, hand_to_body, phone_use, talking, interaction, sleeping, walking, stand_up, hand_raise]
+  rules: [head_motion, body_motion, hand_to_body, phone_use, talking, interaction, sleeping, walking, stand_up, hand_raise, head_turn, lean, hands_hidden]
 
 events:                        # (M4 active)
   onset_s: { head_motion: 0.5, body_motion: 0.5, hand_to_body: 1.0, phone_use: 1.5, talking: 1.0, interaction: 1.0, sleeping: 0.5, walking: 0.5, stand_up: 0.3, hand_raise: 0.5, head_turn: 0.5, lean: 0.5, hands_hidden: 0.5 }
@@ -89,8 +87,14 @@ recording:                     # (M4 active)
   post_roll_s: 3
   save_clips: true
   save_snapshots: true
-  max_clip_s: 30               # cap for extending a clip with simultaneous alerts
+  max_clip_s: 15               # total clip length incl. pre-roll; longer events keep start/end in the log
   snapshot_coalesce_s: 2.0     # reuse one snapshot for alerts within this window
+
+suspicion:                     # every event is logged; snapshot/clip only for suspicious people
+  # points per second while the behavior is active; behaviors not listed add nothing
+  rates: { phone_use: 1.0, talking: 0.5, interaction: 0.5, hands_hidden: 0.4, head_turn: 0.4, lean: 0.3, sleeping: 0.2 }
+  threshold: 3.0               # record while a person's points >= this
+  half_life_s: 60              # points halve every minute
 
 alerts:                        # (M4 active; webhooks need .env, see .env.example)
   beep: true

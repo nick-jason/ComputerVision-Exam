@@ -48,6 +48,7 @@ from src.models import FaceEngine, ObjectEngine, PoseEngine, engine_path, onnx_p
 from src.pipeline import PipelineEngine, PipelineResult
 from src.overlay import FpsMeter, draw_hud, draw_phone_boxes, draw_pose
 from src.recorder import Recorder
+from src.suspicion import SuspicionGate, SuspicionScorer
 from src.tracking import TrackManager
 
 DEFAULTS: dict[str, Any] = {
@@ -72,12 +73,12 @@ DEFAULTS: dict[str, Any] = {
     "thresholds": {
         "kpt_conf": 0.5,
         "head_motion": 0.10,
-        "body_motion": 0.15,
+        "body_motion": 0.30,
         "hand_to_body": 0.35,
         "head_window_s": 0.5,
         "body_window_s": 0.5,
         "head_min_duration_s": 0.8,
-        "body_min_duration_s": 0.8,
+        "body_min_duration_s": 1.5,
         "hand_hold_s": 1.0,
         "yaw_proxy": 0.25,
         "phone_near": 0.6,
@@ -96,18 +97,16 @@ DEFAULTS: dict[str, Any] = {
         "walking_speed": 0.12,
         "walking_gait": 0.6,
         "head_turn": 0.35,
-        "head_turn_hold_s": 1.0,
+        "head_turn_hold_s": 0.8,
         "lean": 0.35,
         "lean_hold_s": 1.5,
-        "hands_hidden_hold_s": 3.0,
+        "hands_hidden_hold_s": 2.0,
         "stand_rise": 0.6,
         "hand_raise_hold_s": 1.0,
-        # Rules that run. head_turn/lean/hands_hidden are common in normal
-        # sessions, so they stay off until enabled here.
         "rules": [
             "head_motion", "body_motion", "hand_to_body", "phone_use",
             "talking", "interaction", "sleeping", "walking",
-            "stand_up", "hand_raise",
+            "stand_up", "hand_raise", "head_turn", "lean", "hands_hidden",
         ],
     },
     "events": {
@@ -135,8 +134,17 @@ DEFAULTS: dict[str, Any] = {
         "post_roll_s": 3.0,
         "save_clips": True,
         "save_snapshots": True,
-        "max_clip_s": 30.0,
+        "max_clip_s": 15.0,
         "snapshot_coalesce_s": 2.0,
+    },
+    "suspicion": {
+        # Points per second while the behavior is active; others add nothing.
+        "rates": {
+            "phone_use": 1.0, "talking": 0.5, "interaction": 0.5,
+            "hands_hidden": 0.4, "head_turn": 0.4, "lean": 0.3, "sleeping": 0.2,
+        },
+        "threshold": 3.0,
+        "half_life_s": 60,
     },
     "alerts": {"beep": True, "telegram": False, "discord": False},
     "display": {
@@ -207,11 +215,18 @@ def evaluate_behaviors(
         "interact": 0, "sleep": 0, "walk": 0,
         "turn": 0, "lean": 0, "hidden": 0, "stand": 0, "raise": 0,
     }
-    enabled_rules = set(thresholds.get("rules") or [])
+    rules = thresholds.get("rules")
+    # No `rules` key at all keeps the core rules on.
+    enabled_rules = set(
+        rules if rules is not None else (
+            "head_motion", "body_motion", "hand_to_body", "phone_use",
+            "talking", "interaction", "sleeping", "walking",
+        )
+    )
     tags_by_track: dict[int, list[str]] = {}
     for track_id, state in tracker.tracks.items():
         tags: list[str] = []
-        if head_motion(
+        if "head_motion" in enabled_rules and head_motion(
             state,
             kpt_conf=kpt_conf,
             threshold=float(thresholds.get("head_motion", 0.10)),
@@ -221,7 +236,7 @@ def evaluate_behaviors(
         ).active:
             tags.append("HEAD")
             counts["head"] += 1
-        if body_motion(
+        if "body_motion" in enabled_rules and body_motion(
             state,
             kpt_conf=kpt_conf,
             threshold=float(thresholds.get("body_motion", 0.15)),
@@ -230,7 +245,7 @@ def evaluate_behaviors(
         ).active:
             tags.append("BODY")
             counts["body"] += 1
-        if hand_to_body(
+        if "hand_to_body" in enabled_rules and hand_to_body(
             state,
             kpt_conf=kpt_conf,
             threshold=float(thresholds.get("hand_to_body", 0.35)),
@@ -238,12 +253,12 @@ def evaluate_behaviors(
         ).active:
             tags.append("HAND")
             counts["hand"] += 1
-        if phone_use(
+        if "phone_use" in enabled_rules and phone_use(
             state, hold_s=float(thresholds.get("phone_hold_s", 1.5))
         ).active:
             tags.append("PHONE")
             counts["phone"] += 1
-        if talking(
+        if "talking" in enabled_rules and talking(
             state,
             cycles_threshold=int(thresholds.get("talking_cycles", 3)),
             std_threshold=float(thresholds.get("talking_std", 0.03)),
@@ -251,7 +266,7 @@ def evaluate_behaviors(
         ).active:
             tags.append("TALK")
             counts["talk"] += 1
-        if sleeping(
+        if "sleeping" in enabled_rules and sleeping(
             state,
             kpt_conf=kpt_conf,
             window_s=float(thresholds.get("sleeping_window_s", 5.0)),
@@ -261,7 +276,7 @@ def evaluate_behaviors(
         ).active:
             tags.append("SLEEP")
             counts["sleep"] += 1
-        if walking(
+        if "walking" in enabled_rules and walking(
             state,
             kpt_conf=kpt_conf,
             window_s=float(thresholds.get("walking_window_s", 1.2)),
@@ -317,7 +332,7 @@ def evaluate_behaviors(
         gap_threshold=float(thresholds.get("interaction_gap", 0.5)),
         hold_s=float(thresholds.get("interaction_hold_s", 1.0)),
     ):
-        if not pair_result.result.active:
+        if "interaction" not in enabled_rules or not pair_result.result.active:
             continue
         counts["interact"] += 1
         for pid in pair_result.pair:
@@ -529,8 +544,12 @@ def main(argv: list[str] | None = None) -> int:
         pre_roll_s=float(recording_cfg.get("pre_roll_s", 5.0)),
         post_roll_s=float(recording_cfg.get("post_roll_s", 3.0)),
         enabled=save_snapshots or save_clips,
-        max_clip_s=float(recording_cfg.get("max_clip_s", 30.0)),
+        max_clip_s=float(recording_cfg.get("max_clip_s", 15.0)),
         snapshot_coalesce_s=float(recording_cfg.get("snapshot_coalesce_s", 2.0)),
+    )
+    gate = SuspicionGate(
+        SuspicionScorer(**config["suspicion"]),
+        hold_s=float(recording_cfg.get("pre_roll_s", 5.0)),
     )
     event_logger: EventLogger | None = None
     try:
@@ -655,6 +674,9 @@ def main(argv: list[str] | None = None) -> int:
                 bbox_by_track=bbox_by_track,
             )
 
+            for tid, value in gate.scorer.points.items():
+                annotations[tid] = f"{annotations.get(tid, '')} S:{value:.1f}".strip()
+
             draw_pose(
                 frame,
                 detections,
@@ -701,22 +723,27 @@ def main(argv: list[str] | None = None) -> int:
 
             # Frame is fully drawn now; the recorder keeps it without copying.
             recorder.add_frame(frame, frame_time)
-            for event in started_events:
+
+            def capture(event) -> None:
                 if save_snapshots:
                     event.snapshot_path = recorder.save_snapshot(
                         frame,
                         event.behavior,
                         event.track_id,
                         event.started_wall,
-                        start_perf=event.started_perf,
+                        start_perf=frame_time,
                     )
                 if save_clips:
+                    # Timed from now: the person may cross the threshold late.
                     event.clip_path = recorder.start_clip(
-                        event.behavior, event.track_id, event.started_perf, event.started_wall
+                        event.behavior, event.track_id, frame_time, event.started_wall
                     )
+
+            ready = gate.step(event_manager.active_events, finished_events, frame_time, capture)
+            for event in started_events:
                 alerter.notify(event)
             if event_logger is not None:
-                for finished in finished_events:
+                for finished in ready:
                     event_logger.log(finished)
                 if not recorder.is_recording:
                     # No clip in progress: write any buffered simultaneous
@@ -825,7 +852,7 @@ def main(argv: list[str] | None = None) -> int:
             time.perf_counter(), datetime.now()
         )
         if event_logger is not None:
-            for finished in finished_on_shutdown:
+            for finished in gate.flush() + finished_on_shutdown:
                 event_logger.log(finished)
         if not recorder.stop():
             print(

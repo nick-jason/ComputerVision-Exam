@@ -19,6 +19,7 @@ CSV_FIELDS = [
     "bbox",
     "snapshot_path",
     "clip_path",
+    "suspicious",
 ]
 
 # Guards events.csv/jsonl across the logger and the web server's delete routes,
@@ -33,8 +34,8 @@ def _bbox_csv(bbox) -> str:
 class EventLogger:
     """Writes finished events to CSV + JSONL, coalescing bursts.
 
-    Events that share a recording (same ``clip_path`` — simultaneous alerts
-    for one track, see Recorder.start_clip) are buffered and written as ONE
+    One person's events that share a recording (same ``clip_path`` and track;
+    people sharing a clip keep their own rows) are buffered and written as ONE
     merged row: behaviors joined with ``+``, timestamp = earliest start,
     duration = earliest start → latest end. Call ``flush_pending_groups``
     when no clip is recording (and once at shutdown) to write them out.
@@ -55,7 +56,7 @@ class EventLogger:
         self.csv_path = self.output_dir / "events.csv"
         self.jsonl_path = self.output_dir / "events.jsonl"
         self._lock = threading.Lock()
-        self._pending_groups: dict[str, list[FinishedEvent]] = {}
+        self._pending_groups: dict[tuple[str, int], list[FinishedEvent]] = {}
         if self.enabled and not self._db_only:
             self.output_dir.mkdir(parents=True, exist_ok=True)
             if not self.csv_path.exists():
@@ -67,7 +68,8 @@ class EventLogger:
             return
         if record.clip_path:
             with self._lock:
-                self._pending_groups.setdefault(record.clip_path, []).append(record)
+                key = (record.clip_path, int(record.track_id))
+                self._pending_groups.setdefault(key, []).append(record)
             return
         self._write_record(record)
 
@@ -98,6 +100,7 @@ class EventLogger:
             bbox=longest.bbox,
             snapshot_path=snapshot,
             clip_path=group[0].clip_path,
+            suspicious=any(r.suspicious for r in group),
         )
 
     def _write_record(self, record: FinishedEvent) -> None:
@@ -112,6 +115,7 @@ class EventLogger:
             "bbox": _bbox_csv(record.bbox),
             "snapshot_path": record.snapshot_path,
             "clip_path": record.clip_path,
+            "suspicious": str(bool(record.suspicious)),
         }
         payload = {
             "timestamp": timestamp,
@@ -123,6 +127,7 @@ class EventLogger:
             "bbox": bbox_list,
             "snapshot_path": record.snapshot_path,
             "clip_path": record.clip_path,
+            "suspicious": bool(record.suspicious),
         }
         if self._db_writer is not None:
             try:

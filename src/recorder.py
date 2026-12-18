@@ -33,6 +33,7 @@ class _PendingClip:
     track_id: int
     start_perf: float
     end_perf: float
+    limit_perf: float  # hard end: first frame + max_clip_s
     frames: list = field(default_factory=list)
 
 
@@ -64,6 +65,7 @@ class Recorder:
         self._last_snapshot_perf = float("-inf")
         self._ring: deque = deque()
         self._pending: list[_PendingClip] = []
+        self._last_clip: Optional[_PendingClip] = None
         self._lock = threading.Lock()
         self._write_queue: "queue.Queue[object]" = queue.Queue()
         self._writer: Optional[threading.Thread] = None
@@ -141,34 +143,37 @@ class Recorder:
     ) -> str:
         """Begin (or join) a clip at ``start_perf``; returns the .mp4 path.
 
-        Coalescing: if a clip for the same track is already recording, the
-        new alert joins it — the existing path is returned and the post-roll
-        end is extended — instead of writing an overlapping duplicate clip.
-        A clip is never extended beyond ``max_clip_s`` from its start.
+        Coalescing: a clip shows the whole frame, so one clip serves every
+        behavior and person at that moment. An alert joins the clip that is
+        recording (extending its post-roll), or reuses the last one if that
+        footage already covers the event's start.
+        A clip is never longer than ``max_clip_s``, pre-roll included.
         """
         if not self.enabled:
             return ""
         now = float(start_perf)
         with self._lock:
-            for clip in self._pending:
-                if (
-                    clip.track_id == int(track_id)
-                    and now <= clip.end_perf
-                    and now - clip.start_perf <= self.max_clip_s
-                ):
-                    clip.end_perf = max(clip.end_perf, now + self.post_roll_s)
-                    return str(clip.path)
+            last = self._last_clip
+            if last is not None and now <= last.end_perf:
+                if last in self._pending:
+                    last.end_perf = min(
+                        last.limit_perf, max(last.end_perf, now + self.post_roll_s)
+                    )
+                return str(last.path)
 
             path = self._unique_path(self.clips_dir, self._stem(behavior, track_id, started_wall), ".mp4")
+            limit = (self._ring[0][0] if self._ring else now) + self.max_clip_s
             clip = _PendingClip(
                 path=path,
                 behavior=str(behavior),
                 track_id=int(track_id),
                 start_perf=now,
-                end_perf=now + self.post_roll_s,
+                end_perf=min(limit, now + self.post_roll_s),
+                limit_perf=limit,
                 frames=list(self._ring),
             )
             self._pending.append(clip)
+            self._last_clip = clip
         return str(path)
 
     def stop(self, timeout: float | None = None) -> bool:
@@ -216,6 +221,7 @@ class Recorder:
             self._write_queue.put(None)
         else:
             self._write_queue.put((clip.path, list(clip.frames)))
+            clip.frames = []  # the writer has its copy; _last_clip must not hold them
 
     def _writer_loop(self) -> None:
         while True:

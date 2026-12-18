@@ -70,6 +70,10 @@ _ALTER_EVENTS_SOURCE = """
 ALTER TABLE events ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'live'
 """
 
+_ALTER_EVENTS_SUSPICIOUS = """
+ALTER TABLE events ADD COLUMN IF NOT EXISTS suspicious boolean NOT NULL DEFAULT false
+"""
+
 _ALTER_JOBS_STORAGE = """
 ALTER TABLE analysis_jobs ADD COLUMN IF NOT EXISTS storage_path text NOT NULL DEFAULT ''
 """
@@ -153,6 +157,7 @@ class PostgresEventWriter:
                                 cur.execute(_CREATE_EVENTS)
                                 cur.execute(_ALTER_EVENTS_JOB)
                                 cur.execute(_ALTER_EVENTS_SOURCE)
+                                cur.execute(_ALTER_EVENTS_SUSPICIOUS)
                                 cur.execute(_CREATE_INDEX)
                                 cur.execute(_CREATE_USER_INDEX)
                                 self._schema_ready = True
@@ -177,8 +182,8 @@ class PostgresEventWriter:
                                 INSERT INTO events (
                                     user_id, track_id, behavior, confidence, duration_s,
                                     bbox, started_at, ended_at, snapshot_path, clip_path,
-                                    snapshot_storage_path, clip_storage_path, job_id, source
-                                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                    snapshot_storage_path, clip_storage_path, job_id, source, suspicious
+                                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                                 ON CONFLICT (user_id, started_at, track_id, behavior) DO NOTHING
                                 RETURNING id
                                 """,
@@ -201,6 +206,7 @@ class PostgresEventWriter:
                                     else "",
                                     self.job_id,
                                     self.source,
+                                    bool(payload.get("suspicious", False)),
                                 ),
                             )
                             return cur.fetchone() is not None

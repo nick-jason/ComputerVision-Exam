@@ -214,6 +214,22 @@ class TestEventsApi(unittest.TestCase):
             self.assertFalse((self.owner_dir / "snapshots" / "a.jpg").exists())
             self.assertFalse((self.owner_dir / "clips" / "a.mp4").exists())
 
+    def test_deleting_one_event_keeps_media_another_row_uses(self):
+        jsonl = self.owner_dir / "events.jsonl"
+        row = json.loads(jsonl.read_text(encoding="utf-8"))
+        jsonl.write_text(
+            json.dumps(row) + "\n" + json.dumps({**row, "track_id": 2}) + "\n",
+            encoding="utf-8",
+        )
+        with TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            event_id = client.get("/api/events").json()["events"][0]["id"]
+            self.assertEqual(client.request("DELETE", f"/api/events/{event_id}").status_code, 200)
+            self.assertTrue((self.owner_dir / "clips" / "a.mp4").exists())
+            event_id = client.get("/api/events").json()["events"][0]["id"]
+            self.assertEqual(client.request("DELETE", f"/api/events/{event_id}").status_code, 200)
+            self.assertFalse((self.owner_dir / "clips" / "a.mp4").exists())
+
     def test_stream_rejects_foreign_origin(self):
         from starlette.websockets import WebSocketDisconnect
 
@@ -301,6 +317,14 @@ class TestEventsApi(unittest.TestCase):
             self.assertTrue(video.headers["content-type"].startswith("video/mp4"))
             self.assertGreater(len(video.content), 0)
 
+    def test_upload_uses_the_suspicion_config(self):
+        self.app.state.lcv.config["suspicion"] = {"rates": {"phone_use": 1}}
+        with TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            job = self._upload_and_wait(client)
+            self.assertEqual(job["status"], "done", job.get("error"))
+            self.assertEqual(job["summary"]["flagged"], 0)
+
     def test_showcase_can_upload_but_jobs_are_isolated(self):
         with TestClient(self.app) as client:
             login = client.post(
@@ -372,6 +396,7 @@ class _FakeCursor:
                     "",
                     "",
                     "",
+                    True,
                 )
             ]
         return []
@@ -513,6 +538,7 @@ class _RestoreCursor:
                     [0, 0, 10, 10],
                     datetime.datetime(2026, 12, 9, 11, 0, 0, tzinfo=datetime.timezone.utc),
                     datetime.datetime(2026, 12, 9, 11, 0, 2, tzinfo=datetime.timezone.utc),
+                    True,
                 )
             ]
         return []
@@ -588,6 +614,7 @@ class TestAnalysisRestore(unittest.TestCase):
             self.assertEqual(event["behavior"], "phone_use")
             self.assertEqual(event["track_id"], 1)
             self.assertTrue(event["timestamp"].startswith("2026-12-09T11:00:00"))
+            self.assertTrue(event["suspicious"])
 
             # Stale in-progress rows from a crashed run are not restored.
             self.assertEqual(client.get(f"/api/analysis/{self.STALE_ID}").status_code, 404)

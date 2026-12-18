@@ -31,6 +31,7 @@ from ..events import EventManager
 from ..logger import EventLogger
 from ..overlay import draw_phone_boxes, draw_pose
 from ..recorder import Recorder
+from ..suspicion import SuspicionGate, SuspicionScorer
 from ..tracking import TrackManager
 from .storage import StorageUploadQueue, storage_key_for_local_path
 
@@ -83,8 +84,19 @@ class FrameService:
         event_db_writer=None,
         storage_queue: Optional[StorageUploadQueue] = None,
         on_finished_event=None,
+        suspicion: Optional[dict] = None,
     ) -> None:
         self.pipeline = pipeline
+        # Snapshot/clip only for suspicious enough people; without the config
+        # every event is recorded.
+        self.gate = (
+            SuspicionGate(
+                SuspicionScorer(**suspicion),
+                hold_s=float((recording_cfg or {}).get("pre_roll_s", 5.0)),
+            )
+            if suspicion
+            else None
+        )
         # Optional callable(FinishedEvent) for every finished event, even in
         # live-only mode (used by offline video analysis to record results).
         self._on_finished_event = on_finished_event
@@ -122,7 +134,7 @@ class FrameService:
             pre_roll_s=float(recording_cfg.get("pre_roll_s", 5.0)),
             post_roll_s=float(recording_cfg.get("post_roll_s", 3.0)),
             enabled=self.record_enabled and (self.save_snapshots or self.save_clips),
-            max_clip_s=float(recording_cfg.get("max_clip_s", 30.0)),
+            max_clip_s=float(recording_cfg.get("max_clip_s", 15.0)),
             snapshot_coalesce_s=float(recording_cfg.get("snapshot_coalesce_s", 2.0)),
             on_clip_written=self._enqueue_clip_upload
             if storage_queue is not None
@@ -280,6 +292,8 @@ class FrameService:
             self._record(
                 result.poses, frame, result.submitted_at, started, finished, annotations
             )
+        elif self.gate is not None:
+            self.gate.step(self.event_manager.active_events, finished, result.submitted_at)
 
         people = [
             _serialize_person(
@@ -288,6 +302,10 @@ class FrameService:
             )
             for det in result.poses
         ]
+        if self.gate is not None:
+            for person in people:
+                points = self.gate.scorer.points.get(person["track_id"], 0.0)
+                person["suspicion"] = round(points, 1)
         phones = [
             {
                 "bbox": [round(float(v)) for v in box.bbox[:4]],
@@ -296,7 +314,7 @@ class FrameService:
             }
             for box in self._phone_boxes
         ]
-        return {
+        payload = {
             "type": "result",
             "seq": frame_seq,
             "width": int(self._latest_shape[0]),
@@ -317,6 +335,9 @@ class FrameService:
             "recording": bool(self.record_enabled and self.recorder.is_recording),
             "record_enabled": self.record_enabled,
         }
+        if self.gate is not None:
+            payload["suspicion_threshold"] = self.gate.scorer.threshold
+        return payload
 
     def _enqueue_clip_upload(self, clip_path: str) -> None:
         if self._storage_queue is None:
@@ -338,14 +359,15 @@ class FrameService:
         draw_phone_boxes(record_frame, self._phone_boxes)
         if not self._frames_from_submit:
             self.recorder.add_frame(record_frame, frame_time)
-        for event in started:
+
+        def capture(event) -> None:
             if self.save_snapshots:
                 event.snapshot_path = self.recorder.save_snapshot(
                     record_frame,
                     event.behavior,
                     event.track_id,
                     event.started_wall,
-                    start_perf=event.started_perf,
+                    start_perf=frame_time,
                 )
                 if event.snapshot_path and self._storage_queue is not None:
                     self._storage_queue.enqueue(
@@ -355,12 +377,22 @@ class FrameService:
                         ),
                     )
             if self.save_clips:
+                # Timed from now: the person may cross the threshold late.
                 event.clip_path = self.recorder.start_clip(
                     event.behavior,
                     event.track_id,
-                    event.started_perf,
+                    frame_time,
                     event.started_wall,
                 )
+
+        if self.gate is None:
+            for event in started:
+                capture(event)
+        else:
+            finished = self.gate.step(
+                self.event_manager.active_events, finished, frame_time, capture
+            )
+        for event in started:
             self.alerter.notify(event)
         for record in finished:
             self.event_logger.log(record)
@@ -383,6 +415,8 @@ class FrameService:
                     except Exception as exc:
                         print(f"[web] finished-event callback failed: {exc}", file=sys.stderr, flush=True)
             if self.record_enabled:
+                if self.gate is not None:
+                    flushed = self.gate.flush() + flushed
                 for record in flushed:
                     self.event_logger.log(record)
         except Exception:

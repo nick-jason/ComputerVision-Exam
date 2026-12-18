@@ -14,8 +14,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+
 from .analysis import AnalysisCancelled, analyze_video_file
-from .events_db import _CREATE_ANALYSIS_JOBS, PostgresEventWriter
+from .events_db import _ALTER_EVENTS_SUSPICIOUS, _CREATE_ANALYSIS_JOBS, PostgresEventWriter
 from .storage import SupabaseStorageUploader
 
 
@@ -107,6 +108,7 @@ def _restore_analysis_jobs(state: Any) -> None:
     with closing(psycopg.connect(state.database_url)) as conn:
         with conn:
             with conn.cursor() as cur:
+                cur.execute(_ALTER_EVENTS_SUSPICIOUS)  # older databases lack it
                 cur.execute(
                     """
                     SELECT j.id, u.username, j.filename, j.status, j.progress,
@@ -122,7 +124,7 @@ def _restore_analysis_jobs(state: Any) -> None:
                 cur.execute(
                     """
                     SELECT e.job_id, e.behavior, e.track_id, e.confidence,
-                           e.duration_s, e.bbox, e.started_at, e.ended_at
+                           e.duration_s, e.bbox, e.started_at, e.ended_at, e.suspicious
                     FROM events e
                     WHERE COALESCE(e.source, 'live') = 'upload'
                       AND e.job_id IS NOT NULL
@@ -133,17 +135,18 @@ def _restore_analysis_jobs(state: Any) -> None:
 
     events_by_job: dict[str, list[dict]] = {}
     for r in event_rows:
-        events_by_job.setdefault(str(r[0]), []).append(
-            {
-                "timestamp": iso(r[6]),
-                "ended_at": iso(r[7]) or None,
-                "track_id": int(r[2] or 0),
-                "behavior": str(r[1]),
-                "confidence": float(r[3] or 0.0),
-                "duration_s": float(r[4] or 0.0),
-                "bbox": [int(v) for v in (r[5] or [])],
-            }
-        )
+        event = {
+            "timestamp": iso(r[6]),
+            "ended_at": iso(r[7]) or None,
+            "track_id": int(r[2] or 0),
+            "behavior": str(r[1]),
+            "confidence": float(r[3] or 0.0),
+            "duration_s": float(r[4] or 0.0),
+            "bbox": [int(v) for v in (r[5] or [])],
+        }
+        if r[8]:
+            event["suspicious"] = True
+        events_by_job.setdefault(str(r[0]), []).append(event)
 
     restored: dict[str, dict] = {}
     for r in job_rows:
@@ -232,16 +235,18 @@ def _run_analysis_job(state: Any, job: dict, load_pipeline: Callable[[], Any]) -
                 raise AnalysisCancelled("cancelled by user")
         lock_held = True
         pipeline = state.analysis_pipeline or load_pipeline()
-        inference_cfg = state.config.get("inference", {}) or {}
-        thresholds = state.config.get("thresholds", {}) or {}
+        config = state.config
+        inference_cfg = config.get("inference", {}) or {}
+        thresholds = config.get("thresholds", {}) or {}
         summary, _payloads = analyze_video_file(
             temp_path,
             pipeline,
             thresholds=thresholds,
             kpt_conf=float(inference_cfg.get("kpt_conf", 0.5)),
             beh_kpt_conf=float(thresholds.get("kpt_conf", inference_cfg.get("kpt_conf", 0.5))),
-            track_cfg=state.config.get("tracking", {}) or {},
-            events_cfg=state.config.get("events", {}) or {},
+            track_cfg=config.get("tracking", {}) or {},
+            events_cfg=config.get("events", {}) or {},
+            suspicion=config.get("suspicion"),
             target_fps=state.analysis_target_fps,
             on_event=on_event,
             progress=on_progress,

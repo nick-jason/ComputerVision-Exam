@@ -56,15 +56,19 @@ export function drawResult(ctx: CanvasRenderingContext2D, result: FrameResult): 
   const thickness = Math.max(1, Math.round(Math.min(width, height) / 480));
   const radius = Math.max(2, thickness + 1);
 
+  const threshold = result.suspicion_threshold ?? Infinity;
   for (const person of result.people ?? []) {
     const [x1, y1, x2, y2] = person.bbox;
-    ctx.strokeStyle = COLOR_BOX;
+    const points = person.suspicion ?? 0;
+    const color = points >= threshold ? "#ff4d4d" : points >= threshold / 2 ? "#ffb020" : COLOR_BOX;
+    ctx.strokeStyle = color;
     ctx.lineWidth = thickness;
     ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
 
     const ident = person.track_id !== null ? `#${person.track_id}` : "det";
-    const label = person.tags ? `${ident} ${person.conf.toFixed(2)} ${person.tags}` : `${ident} ${person.conf.toFixed(2)}`;
-    drawLabel(ctx, label, x1, y1 - 6, COLOR_BOX);
+    let label = person.tags ? `${ident} ${person.conf.toFixed(2)} ${person.tags}` : `${ident} ${person.conf.toFixed(2)}`;
+    if (points > 0) label += ` · ${points.toFixed(1)} pts`;
+    drawLabel(ctx, label, x1, y1 - 6, color);
 
     ctx.lineWidth = thickness;
     for (const [a, b] of SKELETON_EDGES) {

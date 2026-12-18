@@ -51,16 +51,26 @@ long enough. All thresholds are in [`config.yaml`](config.yaml) under `threshold
 | `WALK` | `walking` | Moving across the frame with a walking gait |
 | `STAND` | `stand_up` | Standing up from a seated position |
 | `RAISE` | `hand_raise` | A hand held up above head level for ≥1 s |
-| `TURN` | `head_turn` | Head held turned to one side for ≥1 s *(off by default)* |
-| `LEAN` | `lean` | Leaning sideways for ≥1.5 s *(off by default)* |
-| `HIDDEN` | `hands_hidden` | Both hands out of sight for ≥3 s *(off by default)* |
+| `TURN` | `head_turn` | Head held turned to one side for ≥0.8 s |
+| `LEAN` | `lean` | Leaning sideways for ≥1.5 s |
+| `HIDDEN` | `hands_hidden` | Both hands out of sight for ≥2 s |
 
-`TURN`, `LEAN` and `HIDDEN` are off by default because they are common in a
-normal session; enable them by adding `head_turn`, `lean` or `hands_hidden`
-to `thresholds.rules` in `config.yaml`.
+All rules run; remove a name from `thresholds.rules` in `config.yaml` to turn one off.
 
-When several behaviors start together for the same person, they share one
-snapshot and clip and are logged as one row, for example `hand_to_body+phone_use`.
+**Suspicion points.** Every event is logged, but a snapshot/clip is written only
+for a person whose points reach `suspicion.threshold`. Suspicious behaviors add
+points every second they are active (`suspicion.rates`), and points halve every
+`half_life_s` after they stop. The web Live page shows each person's points.
+When someone crosses the threshold, their events from the last few seconds
+(`recording.pre_roll_s`) get the same clip. Clips are at most 15 s
+(`recording.max_clip_s`); the log keeps the full start and end time. Uploaded
+videos use the same points: overlapping behaviors of one person become one row,
+marked *Suspicious* when they reach the threshold (no clips there). Model
+training steps: [docs/TRAINING.md](docs/TRAINING.md).
+
+Alerts that happen at the same time share one clip (it shows the whole frame).
+One person's behaviors in that clip are logged as one row, for example
+`hand_to_body+phone_use`; other people get their own row.
 
 ---
 

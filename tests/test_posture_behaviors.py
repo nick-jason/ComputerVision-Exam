@@ -96,6 +96,37 @@ class TestSleeping(unittest.TestCase):
         self.assertFalse(sleeping(build_state(samples)).active)
 
 
+def face_hidden(det):
+    """Head on folded arms: no face keypoints, elbows at shoulder level."""
+    det.keypoints[0:5, 2] = 0.0
+    det.keypoints[7][:2] = det.keypoints[5][:2] + (-30, 5)
+    det.keypoints[8][:2] = det.keypoints[6][:2] + (30, 5)
+    return det
+
+
+class TestHeadOnDesk(unittest.TestCase):
+    def test_still_with_hidden_face_is_sleeping(self):
+        samples = [(i * 0.5, face_hidden(make_detection())) for i in range(13)]
+        result = sleeping(build_state(samples))
+        self.assertTrue(result.active, result.detail)
+        self.assertIn("head_on_desk", result.detail)
+
+    def test_moving_with_hidden_face_is_not_sleeping(self):
+        samples = [
+            (i * 0.5, face_hidden(make_detection(shift=(i * 15.0, 0.0)))) for i in range(13)
+        ]
+        self.assertFalse(sleeping(build_state(samples)).active)
+
+    def test_back_to_camera_with_arms_down_is_not_sleeping(self):
+        samples = []
+        for i in range(13):
+            det = make_detection()
+            det.keypoints[0:5, 2] = 0.0
+            det.keypoints[7][1] = det.keypoints[8][1] = 190
+            samples.append((i * 0.5, det))
+        self.assertFalse(sleeping(build_state(samples)).active)
+
+
 class TestWalking(unittest.TestCase):
     def test_walking_across_detected(self):
         samples = []

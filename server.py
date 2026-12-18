@@ -1,21 +1,3 @@
-"""Hosted web version -- FastAPI server (see the saved website plan).
-
-Run (in the venv, after `pip install -r requirements-web.txt`):
-
-    python server.py                      # http://127.0.0.1:8000
-    python server.py --host 0.0.0.0 --port 8000
-
-Two seeded accounts only (`owner` / `showcase`, passwords from .env -- see
-.env.example). The browser sends JPEG frames over an authenticated
-WebSocket; this server runs the existing pipeline/behaviors and returns
-JSON per frame. The owner account records events/clips under
-``events/owner/``; showcase is live-only.
-
-If ``web/dist`` exists (after `npm run build` in web/), it is served from
-the same origin; otherwise use the Vite dev server (`npm run dev` in web/),
-which proxies /api and /ws to this server.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -50,7 +32,7 @@ from src.logger import CSV_FIELDS, LOG_FILE_LOCK
 from src.models import FaceEngine, ObjectEngine, PoseEngine
 from src.pipeline import PipelineEngine
 from src.web.auth import LoginLimiter, User, UserStore, make_user_store
-from src.web.events_db import PostgresEventWriter
+from src.web.events_db import _ALTER_EVENTS_SUSPICIOUS, PostgresEventWriter
 from src.web.jobs import (
     _db_create_job,
     _db_delete_job,
@@ -306,9 +288,10 @@ def get_pipeline(state: AppState) -> Any:
 
 
 def make_frame_service(state: AppState, user: User, pipeline: Any) -> FrameService:
-    inference_cfg = state.config.get("inference", {}) or {}
-    thresholds = state.config.get("thresholds", {}) or {}
-    recording_cfg = state.config.get("recording", {}) or {}
+    config = state.config
+    inference_cfg = config.get("inference", {}) or {}
+    thresholds = config.get("thresholds", {}) or {}
+    recording_cfg = config.get("recording", {}) or {}
     event_writer = (
         PostgresEventWriter(
             state.database_url,
@@ -343,6 +326,7 @@ def make_frame_service(state: AppState, user: User, pipeline: Any) -> FrameServi
         save_clips=bool(recording_cfg.get("save_clips", True)),
         event_db_writer=event_writer,
         storage_queue=storage_queue,
+        suspicion=config.get("suspicion"),
     )
 
 
@@ -526,11 +510,12 @@ def create_app(
 
         with closing(psycopg.connect(state.database_url)) as conn:
             with conn.cursor() as cur:
+                cur.execute(_ALTER_EVENTS_SUSPICIOUS)  # older databases lack it
                 cur.execute(
                     """
                     SELECT e.id, e.behavior, e.track_id, e.confidence, e.duration_s, e.bbox,
                            e.started_at, e.ended_at, e.snapshot_path, e.clip_path,
-                           e.snapshot_storage_path, e.clip_storage_path
+                           e.snapshot_storage_path, e.clip_storage_path, e.suspicious
                     FROM events e JOIN users u ON u.id = e.user_id
                     WHERE u.username = %s
                       AND COALESCE(e.source, 'live') <> 'upload'
@@ -560,6 +545,7 @@ def create_app(
                     "clip_storage_path": str(r[11] or ""),
                     "snapshot_url": _file_url(str(r[8] or "")),
                     "clip_url": _file_url(str(r[9] or "")),
+                    "suspicious": bool(r[12]),
                 }
             )
         return events
@@ -687,6 +673,7 @@ def create_app(
         owner_dir = state.owner_output_dir
         storage_keys: list[str] = []
         local_targets: list[Path] = []
+        kept_paths: list[str] = []  # media other rows still point to
 
         def collect_local(raw_path) -> None:
             _collect_local_target(raw_path, owner_dir, local_targets)
@@ -771,6 +758,16 @@ def create_app(
                                         "AND COALESCE(source, 'live') <> 'upload'",
                                         (event_id, user.username),
                                     )
+                                    cur.execute(
+                                        "SELECT e.snapshot_path, e.clip_path "
+                                        "FROM events e JOIN users u ON u.id = e.user_id "
+                                        "WHERE u.username = %s "
+                                        "AND (e.snapshot_path = %s OR e.clip_path = %s) "
+                                        "AND COALESCE(e.source, 'live') <> 'upload'",
+                                        (user.username, db_row[2], db_row[3]),
+                                    )
+                                    for row in cur.fetchall():
+                                        kept_paths.extend(str(p) for p in row if p)
                 except Exception as exc:
                     print(f"[web] events DB delete failed: {exc}", file=sys.stderr, flush=True)
                     raise HTTPException(status_code=502, detail="database delete failed; log kept")
@@ -817,6 +814,27 @@ def create_app(
                     snap_path, clip_path, matched.get("track_id", 0), str(matched.get("behavior", ""))
                 )
             deleted = True
+
+        # One clip/snapshot can serve several rows: keep what is still used.
+        jsonl_path = owner_dir / "events.jsonl"
+        if jsonl_path.is_file():
+            for line in jsonl_path.read_text(encoding="utf-8").splitlines():
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(row, dict):
+                    kept_paths += [
+                        str(row[k]) for k in ("snapshot_path", "clip_path") if row.get(k)
+                    ]
+        kept_targets: list[Path] = []
+        for path in kept_paths:
+            _collect_local_target(path, owner_dir, kept_targets)
+        local_targets = [t for t in local_targets if t not in kept_targets]
+        kept_keys = {
+            storage_key_for_local_path(path, owner_dir.name or "owner") for path in kept_paths
+        }
+        storage_keys = [k for k in storage_keys if k not in kept_keys]
 
         deleted_files = _delete_local(local_targets, owner_dir)
         if storage_keys and state.supabase_url and state.service_role_key:
@@ -1070,7 +1088,11 @@ def create_app(
                 pipeline = await asyncio.to_thread(get_pipeline, state)
                 service = make_frame_service(state, user, pipeline)
             await websocket.send_json(
-                {"type": "status", "status": "ready", "record_enabled": service.record_enabled}
+                {
+                    "type": "status",
+                    "status": "ready",
+                    "record_enabled": service.record_enabled,
+                }
             )
 
             # Latest-wins streaming: a receiver task only decodes + submits

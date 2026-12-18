@@ -26,6 +26,7 @@ class ActiveEvent:
     bbox: tuple[float, float, float, float]
     snapshot_path: str = ""
     clip_path: str = ""
+    suspicious: bool = False
 
 
 @dataclass(slots=True)
@@ -39,6 +40,7 @@ class FinishedEvent:
     bbox: tuple[float, float, float, float]
     snapshot_path: str = ""
     clip_path: str = ""
+    suspicious: bool = False
 
 
 @dataclass(slots=True)
@@ -167,6 +169,7 @@ class EventManager:
             bbox=event.bbox,
             snapshot_path=event.snapshot_path,
             clip_path=event.clip_path,
+            suspicious=event.suspicious,
         )
 
     @staticmethod

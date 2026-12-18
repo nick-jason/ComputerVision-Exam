@@ -1701,6 +1701,19 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
 .log-table .log-time time { display: flex; flex-direction: column; gap: 1px; line-height: 1.25; }
 .log-time-clock { color: var(--text); font-weight: 600; }
 .log-time-date { color: var(--muted); font-family: var(--sans); font-size: 0.85em; }
+.suspicion-row { display: flex; align-items: center; gap: 10px; font-family: var(--mono); font-size: 0.85rem; }
+.suspicion-row meter { flex: 1; }
+.flag-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: rgba(247, 144, 9, 0.14);
+  color: #b54708;
+}
+:root[data-theme="dark"] .flag-badge { color: #fdb022; }
 
 .behavior-badge {
   display: inline-block;

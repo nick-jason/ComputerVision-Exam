@@ -19,6 +19,7 @@ export function Timeline({ events }: { events: AnalysisEvent[]; totalS?: number 
               <td className="log-time">{e.timestamp.split("T")[1] ?? e.timestamp}</td>
               <td>
                 <span className="behavior-badge">{behaviorLabel(e.behavior)}</span>
+                {e.suspicious && <span className="flag-badge">Suspicious</span>}
               </td>
               <td>#{e.track_id}</td>
               <td>{e.duration_s.toFixed(1)} s</td>

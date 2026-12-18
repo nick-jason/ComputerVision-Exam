@@ -73,15 +73,18 @@ export function JobDetail({
           <div className="progress-fill" style={{ width: `${job.progress}%` }} />
         </div>
       )}
-      {job.status === "done" && job.output_storage_path && (
+      {job.status === "done" && job.has_output && (
         <video className="job-video" src={analysisVideoUrl(job.id)} controls preload="metadata" />
       )}
-      {job.status === "done" && !job.output_storage_path && (
+      {job.status === "done" && !job.has_output && (
         <p className="muted small">No annotated output video is available for this job.</p>
       )}
       {job.error && <p className="error">{job.error}</p>}
       {job.summary && (
         <div className="summary-chips">
+          {job.summary.flagged !== undefined && (
+            <span className="flag-badge">{job.summary.flagged} suspicious</span>
+          )}
           {Object.entries(job.summary.by_behavior).map(([behavior, agg]) => (
             <span key={behavior} className="behavior-badge">
               {behaviorLabel(behavior)} × {agg.count} · {agg.duration_s.toFixed(1)}s

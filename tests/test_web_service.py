@@ -133,6 +133,13 @@ class TestFrameService(unittest.TestCase):
             self.assertFalse(out_dir.exists())
             service.close()
 
+    def test_payload_reports_suspicion_points(self):
+        service = FrameService(FakePipeline(), thresholds={}, suspicion={"rates": {}})
+        payload = service.process(self.frame, seq=1, now_perf=100.0)
+        self.assertEqual(payload["suspicion_threshold"], 3.0)
+        self.assertTrue(payload["people"])
+        self.assertEqual([p["suspicion"] for p in payload["people"]], [0.0] * len(payload["people"]))
+
     def test_decode_jpeg_roundtrip_and_garbage(self):
         ok, encoded = cv2.imencode(".jpg", self.frame)
         self.assertTrue(ok)

@@ -9,6 +9,7 @@ export interface Person {
   conf: number;
   tags: string;
   keypoints: [number, number, number][];
+  suspicion?: number; // points; see suspicion_threshold
 }
 
 export interface PhoneBox {
@@ -31,6 +32,7 @@ export interface FrameResult {
   active_events?: { behavior: string; track_id: number }[];
   recording?: boolean;
   record_enabled?: boolean;
+  suspicion_threshold?: number;
   status?: string;
   error?: string;
 }
@@ -43,11 +45,13 @@ export interface AnalysisEvent {
   confidence: number;
   duration_s: number;
   bbox: number[];
+  suspicious?: boolean; // the person's points reached the threshold
 }
 
 export interface AnalysisSummary {
   frames_processed: number;
   duration_s: number;
+  flagged?: number;
   by_behavior: Record<string, { count: number; duration_s: number }>;
 }
 
@@ -61,6 +65,7 @@ export interface AnalysisJob {
   summary?: AnalysisSummary | null;
   storage_path?: string;
   output_storage_path?: string;
+  has_output?: boolean; // backend kept an annotated video (Storage or local)
   events?: AnalysisEvent[];
   created_at?: string;
   started_at?: string | null;
@@ -80,4 +85,5 @@ export interface EventRow {
   clip_path?: string;
   snapshot_url?: string | null;
   clip_url?: string | null;
+  suspicious?: boolean; // the person's points reached the threshold
 }

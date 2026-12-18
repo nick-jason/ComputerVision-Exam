@@ -88,9 +88,70 @@ class TestAnalyzeVideoFile(unittest.TestCase):
             self.assertGreaterEqual(summary["duration_s"], 2.8)
             self.assertTrue(payloads, "expected at least one finished event")
             self.assertEqual(collected, payloads)
-            behaviors = {p["behavior"] for p in payloads}
+            behaviors = {b for p in payloads for b in p["behavior"].split("+")}
             self.assertTrue(behaviors & {"body_motion", "head_motion"}, behaviors)
             self.assertIn("body_motion", summary["by_behavior"])
+            self.assertNotIn("suspicious", payloads[0])  # no scoring config
+
+    def test_overlapping_events_of_one_person_become_one_row(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = write_video(Path(tmp) / "clip.mp4")
+            summary, payloads = analyze_video_file(
+                video,
+                ShiftingPipeline(),
+                thresholds={},
+                track_cfg={"window_s": 10.0, "stale_s": 2.0},
+                events_cfg={"onset_s": {"body_motion": 0.5, "head_motion": 0.5}},
+                target_fps=10.0,
+            )
+            # Rows for the same track never overlap in time.
+            rows = sorted(payloads, key=lambda p: p["timestamp"])
+            for a, b in zip(rows, rows[1:]):
+                self.assertLessEqual(a["ended_at"], b["timestamp"])
+            # Counts stay per behavior even when rows are merged.
+            if {"body_motion", "head_motion"} <= set(summary["by_behavior"]):
+                self.assertEqual(len(payloads), 1)
+                self.assertEqual(
+                    set(payloads[0]["behavior"].split("+")), set(summary["by_behavior"])
+                )
+
+    def test_flags_events_of_people_over_the_threshold(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            video = write_video(Path(tmp) / "clip.mp4")
+            summary, payloads = analyze_video_file(
+                video,
+                ShiftingPipeline(),
+                thresholds={},
+                track_cfg={"window_s": 10.0, "stale_s": 2.0},
+                events_cfg={"onset_s": {"body_motion": 0.5, "head_motion": 0.5}},
+                target_fps=10.0,
+                suspicion={
+                    "rates": {"body_motion": 10, "head_motion": 10},
+                    "threshold": 2.5,
+                    "half_life_s": 120,
+                },
+            )
+            self.assertTrue(payloads)
+            self.assertTrue(all(p["suspicious"] for p in payloads))
+            self.assertEqual(summary["flagged"], len(payloads))
+
+            # A low rate stays below the threshold: rows exist but are not flagged.
+            low_summary, low = analyze_video_file(
+                video,
+                ShiftingPipeline(),
+                thresholds={},
+                track_cfg={"window_s": 10.0, "stale_s": 2.0},
+                events_cfg={"onset_s": {"body_motion": 0.5, "head_motion": 0.5}},
+                target_fps=10.0,
+                suspicion={
+                    "rates": {"body_motion": 0.1, "head_motion": 0.1},
+                    "threshold": 2.5,
+                    "half_life_s": 120,
+                },
+            )
+            self.assertTrue(low)
+            self.assertFalse(any(p["suspicious"] for p in low))
+            self.assertEqual(low_summary["flagged"], 0)
 
     def test_analyze_writes_annotated_output(self):
         with tempfile.TemporaryDirectory() as tmp:

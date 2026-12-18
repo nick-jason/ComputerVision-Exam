@@ -37,6 +37,13 @@ function formatLogTime(ts: string): { date: string; time: string } {
   };
 }
 
+/** " – 11:09:02" for an event with an end time, else "". */
+function formatEndTime(ts: string | undefined): string {
+  if (!ts) return "";
+  const { time } = formatLogTime(ts);
+  return ` – ${time}`;
+}
+
 /** Events younger than this get the pulsing NEW chip in the sidebar roster. */
 const NEW_EVENT_MS = 60_000;
 const eventKey = (row: EventRow): string => `${row.timestamp}-${row.behavior}-${row.track_id}`;
@@ -758,6 +765,30 @@ export default function App() {
         </div>
 
         <aside className="side-col">
+          {streaming && latest?.suspicion_threshold !== undefined && (
+            <section className="events-panel">
+              <div className="roster-head">
+                <span className="roster-title">Suspicion points</span>
+              </div>
+              {!latest.people?.length && <p className="roster-empty">No one in view.</p>}
+              {[...(latest.people ?? [])]
+                .sort((a, b) => (b.suspicion ?? 0) - (a.suspicion ?? 0))
+                .map((p, index) => (
+                  <label key={`${p.track_id}-${index}`} className="suspicion-row">
+                    <span>#{p.track_id ?? "?"}</span>
+                    <meter
+                      min={0}
+                      max={latest.suspicion_threshold}
+                      low={latest.suspicion_threshold! / 2}
+                      high={latest.suspicion_threshold! * 0.999}
+                      optimum={0}
+                      value={p.suspicion ?? 0}
+                    />
+                    <span>{(p.suspicion ?? 0).toFixed(1)}</span>
+                  </label>
+                ))}
+            </section>
+          )}
           {isOwner ? (
             <section className="events-panel">
               {(() => {
@@ -801,6 +832,7 @@ export default function App() {
                             {row.duration_s.toFixed(1)}s ·{" "}
                             <time dateTime={row.timestamp} title={row.timestamp}>
                               {formatEventTime(row.timestamp)}
+                              {formatEndTime(row.ended_at)}
                             </time>
                           </span>
                         </div>
@@ -999,12 +1031,13 @@ export default function App() {
                         </td>
                         <td className="log-time">
                           <time dateTime={row.timestamp} title={row.timestamp}>
-                            <span className="log-time-clock">{formatLogTime(row.timestamp).time}</span>
+                            <span className="log-time-clock">{formatLogTime(row.timestamp).time}{formatEndTime(row.ended_at)}</span>
                             <span className="log-time-date">{formatLogTime(row.timestamp).date}</span>
                           </time>
                         </td>
                         <td>
                           <span className="behavior-badge" title={behaviorLabel(row.behavior)}>{behaviorLabel(row.behavior)}</span>
+                          {row.suspicious && <span className="flag-badge">Suspicious</span>}
                         </td>
                         <td>#{row.track_id}</td>
                         <td>{row.duration_s.toFixed(1)}s</td>
@@ -1090,7 +1123,7 @@ export default function App() {
               )}
             </>
           )}
-          {jobs.some((job) => job.output_storage_path && job.status === "done") && (
+          {jobs.some((job) => job.has_output && job.status === "done") && (
             <>
               <h3>Analyzed videos</h3>
               <div className="log-table-wrap">
@@ -1105,7 +1138,7 @@ export default function App() {
                   </thead>
                   <tbody>
                     {jobs
-                      .filter((job) => job.output_storage_path && job.status === "done")
+                      .filter((job) => job.has_output && job.status === "done")
                       .map((job) => (
                         <tr key={job.id}>
                           <td className="log-time">{job.created_at ? new Date(job.created_at).toLocaleString() : "—"}</td>
