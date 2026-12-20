@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
 import time
 import urllib.request
 import uuid
@@ -78,7 +79,21 @@ class Alerter:
         )
         if self.beep_enabled:
             self._beep()
-        photo = event.snapshot_path if event.snapshot_path and Path(event.snapshot_path).exists() else None
+        if not (self.telegram_enabled or self.discord_enabled):
+            return
+        # Read the photo now (the caller may upload and delete the file), then
+        # send from a thread so a slow webhook never stalls the video loop.
+        # shortcut: one daemon thread per alert, unsent ones die with the
+        # process; EventManager cooldown keeps the rate low.
+        photo = None
+        if event.snapshot_path:
+            try:
+                photo = (Path(event.snapshot_path).name, Path(event.snapshot_path).read_bytes())
+            except OSError:
+                pass
+        threading.Thread(target=self._send, args=(text, photo), daemon=True).start()
+
+    def _send(self, text: str, photo: Optional[tuple[str, bytes]]) -> None:
         if self.telegram_enabled:
             self._notify_telegram(text, photo)
         if self.discord_enabled:
@@ -100,7 +115,7 @@ class Alerter:
 
     # ----------------------------------------------------------------- telegram
 
-    def _notify_telegram(self, text: str, photo: Optional[str]) -> None:
+    def _notify_telegram(self, text: str, photo: Optional[tuple[str, bytes]]) -> None:
         if not self._telegram_token or not self._telegram_chat_id:
             print("[alerts] Telegram enabled but token/chat id not set", file=sys.stderr, flush=True)
             return
@@ -110,7 +125,7 @@ class Alerter:
                 body, content_type = self._multipart(
                     {"chat_id": self._telegram_chat_id, "caption": text},
                     file_field="photo",
-                    file_path=photo,
+                    photo=photo,
                 )
             else:
                 url = f"https://api.telegram.org/bot{self._telegram_token}/sendMessage"
@@ -123,7 +138,7 @@ class Alerter:
 
     # ------------------------------------------------------------------ discord
 
-    def _notify_discord(self, text: str, photo: Optional[str]) -> None:
+    def _notify_discord(self, text: str, photo: Optional[tuple[str, bytes]]) -> None:
         if not self._discord_webhook_url:
             print("[alerts] Discord enabled but webhook URL not set", file=sys.stderr, flush=True)
             return
@@ -132,7 +147,7 @@ class Alerter:
                 body, content_type = self._multipart(
                     {"payload_json": json.dumps({"content": text})},
                     file_field="files[0]",
-                    file_path=photo,
+                    photo=photo,
                 )
                 self._post(self._discord_webhook_url, body, content_type)
             else:
@@ -148,19 +163,21 @@ class Alerter:
         return json.dumps(payload).encode("utf-8"), "application/json"
 
     @staticmethod
-    def _multipart(fields: dict[str, str], file_field: str, file_path: str) -> tuple[bytes, str]:
+    def _multipart(
+        fields: dict[str, str], file_field: str, photo: tuple[str, bytes]
+    ) -> tuple[bytes, str]:
         boundary = f"----LiveComputerVision{uuid.uuid4().hex}"
         chunks: list[bytes] = []
         for name, value in fields.items():
             chunks.append(f"--{boundary}\r\n".encode())
             chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode())
             chunks.append(f"{value}\r\n".encode())
-        data = Path(file_path).read_bytes()
+        filename, data = photo
         chunks.append(f"--{boundary}\r\n".encode())
         chunks.append(
             (
                 f'Content-Disposition: form-data; name="{file_field}"; '
-                f'filename="{Path(file_path).name}"\r\n'
+                f'filename="{filename}"\r\n'
             ).encode()
         )
         chunks.append(b"Content-Type: image/jpeg\r\n\r\n")

@@ -12,3 +12,5 @@ web/node_modules/
 web/dist/
 .opencode/
 opencode.json
+PANDUAN_TRAINING.md
+OPTIMIZATION_PLAN.md

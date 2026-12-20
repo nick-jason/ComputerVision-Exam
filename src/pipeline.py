@@ -16,7 +16,7 @@ import queue
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
 import numpy as np
@@ -37,6 +37,7 @@ class PipelineResult:
     detector_ran: bool
     detect_ms: float
     faces: Dict[int, Optional[float]]  # track_id -> MAR (None = no face found)
+    ears: Dict[int, Optional[float]] = field(default_factory=dict)  # track_id -> EAR
 
 
 class PipelineEngine:
@@ -108,6 +109,7 @@ class PipelineEngine:
             detect_ms = (time.perf_counter() - detect_started) * 1000.0
 
         faces: Dict[int, Optional[float]] = {}
+        ears: Dict[int, Optional[float]] = {}
         if (
             self.face_engine is not None
             and poses
@@ -135,6 +137,7 @@ class PipelineEngine:
                         break
                     if face is not None:
                         mar = face.mar
+                        ears[int(det.track_id)] = getattr(face, "ear", None)
                 faces[int(det.track_id)] = mar
 
         finished = time.perf_counter()
@@ -149,6 +152,7 @@ class PipelineEngine:
             detector_ran=detector_ran,
             detect_ms=float(detect_ms),
             faces=faces,
+            ears=ears,
         )
 
     # ------------------------------------------------------------------- worker
@@ -164,6 +168,7 @@ class PipelineEngine:
     def start(self) -> "PipelineEngine":
         if self._thread is None or not self._thread.is_alive():
             self._stop.clear()
+            self.error = None
             self._thread = threading.Thread(target=self._run, name="inference-pipeline", daemon=True)
             self._thread.start()
         return self

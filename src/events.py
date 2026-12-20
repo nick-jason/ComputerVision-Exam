@@ -26,6 +26,7 @@ class ActiveEvent:
     bbox: tuple[float, float, float, float]
     snapshot_path: str = ""
     clip_path: str = ""
+    suspicious_score: int = 0
 
 
 @dataclass(slots=True)
@@ -39,6 +40,7 @@ class FinishedEvent:
     bbox: tuple[float, float, float, float]
     snapshot_path: str = ""
     clip_path: str = ""
+    suspicious_score: int = 0
 
 
 @dataclass(slots=True)
@@ -53,11 +55,15 @@ class EventManager:
         default_onset_s: float = 0.5,
         release_s: float = 0.5,
         cooldown_s: float = 4.0,
+        suspicious_threshold: int = 0,
+        filter_by_score: bool = True,
     ) -> None:
         self.onset_s = {str(k): float(v) for k, v in dict(onset_s or {}).items()}
         self.default_onset_s = float(default_onset_s)
         self.release_s = float(release_s)
         self.cooldown_s = float(cooldown_s)
+        self.suspicious_threshold = int(suspicious_threshold)
+        self.filter_by_score = bool(filter_by_score)
         self._active: Dict[Key, ActiveEvent] = {}
         self._candidates: Dict[Key, _Candidate] = {}
         self._releasing: Dict[Key, float] = {}
@@ -73,12 +79,16 @@ class EventManager:
         now_perf: float,
         wall_now: datetime,
         bbox_by_track: Mapping[int, Sequence[float]],
+        suspicious_by_track: Optional[Mapping[int, int]] = None,
     ) -> tuple[list[ActiveEvent], list[FinishedEvent]]:
         """Advance all state machines. Returns (started, finished) this tick.
 
         ``active_map`` maps track_id -> {behavior: confidence}.
-        Started events are live ``ActiveEvent`` objects: callers may fill in
-        ``snapshot_path`` / ``clip_path`` before the event finishes.
+        ``suspicious_by_track`` maps track_id -> suspicious score (0-100);
+        when filtering is on, behaviors of a track below the threshold
+        never become candidates. Started events are live ``ActiveEvent``
+        objects: callers may fill in ``snapshot_path`` / ``clip_path``
+        before the event finishes.
         """
         started: list[ActiveEvent] = []
         finished: list[FinishedEvent] = []
@@ -89,6 +99,18 @@ class EventManager:
             tid = int(track_id)
             for behavior, confidence in behaviors.items():
                 key = (tid, str(behavior))
+                score = (
+                    int(suspicious_by_track.get(tid, 0))
+                    if suspicious_by_track is not None
+                    else None
+                )
+                if (
+                    self.filter_by_score
+                    and score is not None
+                    and score < self.suspicious_threshold
+                ):
+                    self._candidates.pop(key, None)
+                    continue
                 present.add(key)
                 bbox_tuple = self._bbox_tuple(bbox_by_track.get(tid))
 
@@ -96,6 +118,8 @@ class EventManager:
                     self._releasing.pop(key, None)
                     event = self._active[key]
                     event.confidence = float(confidence)
+                    if score is not None:
+                        event.suspicious_score = score
                     if bbox_tuple is not None:
                         event.bbox = bbox_tuple
                     continue
@@ -118,6 +142,7 @@ class EventManager:
                         started_wall=wall_now,
                         confidence=float(confidence),
                         bbox=bbox_tuple or (0.0, 0.0, 0.0, 0.0),
+                        suspicious_score=score or 0,
                     )
                     self._active[key] = event
                     self._candidates.pop(key, None)
@@ -167,6 +192,7 @@ class EventManager:
             bbox=event.bbox,
             snapshot_path=event.snapshot_path,
             clip_path=event.clip_path,
+            suspicious_score=event.suspicious_score,
         )
 
     @staticmethod

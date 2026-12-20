@@ -542,6 +542,18 @@ export default function App() {
   const activeNow = latest?.active_events ?? [];
   const showAlertBadge = alertsNow.length > 0 || activeNow.length > 0;
   const taggedPeople = (latest?.people ?? []).filter((p) => p.tags);
+  const suspiciousLimit = latest?.suspicious_threshold ?? 50;
+  const suspiciousPeople = (latest?.people ?? [])
+    .filter((p) => p.track_id !== null)
+    .map((p) => ({
+      trackId: p.track_id as number,
+      score: Math.max(0, Math.min(100, latest?.suspicious_scores?.[String(p.track_id)] ?? 0)),
+    }));
+  const topSuspicious = suspiciousPeople.reduce(
+    (top, p) => (p.score > top.score ? p : top),
+    { trackId: null as number | null, score: 0 },
+  );
+  const suspiciousTone = topSuspicious.score >= suspiciousLimit ? "high" : topSuspicious.score > 0 ? "mid" : "low";
   // No status is shown while the camera is off.
   const liveState = streaming ? (latest ? "live" : "connecting") : cameraOn ? "ready" : null;
   const liveStateLabel = liveState && { live: "Live", connecting: "Connecting…", ready: "Camera on" }[liveState];
@@ -760,6 +772,42 @@ export default function App() {
         </div>
 
         <aside className="side-col">
+          {latest && (
+            <section className="suspicious-panel">
+              <div className="suspicious-head">
+                <span className="suspicious-label">Suspicious score</span>
+                <span className={`suspicious-value ${suspiciousTone}`}>
+                  {topSuspicious.score}<small>/100</small>
+                </span>
+              </div>
+              <div
+                className="suspicious-bar"
+                role="progressbar"
+                aria-label="Highest suspicious score"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={topSuspicious.score}
+              >
+                <span className={`suspicious-fill ${suspiciousTone}`} style={{ width: `${topSuspicious.score}%` }} />
+              </div>
+              {topSuspicious.trackId !== null && (
+                <span className="suspicious-caption">
+                  {topSuspicious.score >= suspiciousLimit ? "Above alert threshold" : "Below alert threshold"}
+                  {" · "}Track #{topSuspicious.trackId}
+                </span>
+              )}
+              {suspiciousPeople.length > 1 && (
+                <ul className="suspicious-tracks">
+                  {suspiciousPeople.map((p) => (
+                    <li key={p.trackId}>
+                      <span>Track #{p.trackId}</span>
+                      <span className={p.score >= suspiciousLimit ? "high" : undefined}>{p.score}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
           {isOwner ? (
             <section className="events-panel">
               {(() => {
@@ -963,6 +1011,7 @@ export default function App() {
                       <th>Track</th>
                       <th>Duration</th>
                       <th>Confidence</th>
+                      <th>Suspicious</th>
                       <th>Media</th>
                       <th>Action</th>
                     </tr>
@@ -970,7 +1019,7 @@ export default function App() {
                   <tbody>
                     {filteredEvents.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="log-empty">
+                        <td colSpan={9} className="log-empty">
                           No events match these filters.
                         </td>
                       </tr>
@@ -1013,6 +1062,7 @@ export default function App() {
                         <td>
                           <ConfidenceMeter value={row.confidence} />
                         </td>
+                        <td>{row.suspicious_score ?? "—"}</td>
                         <td className="event-links">
                           {fileUrl(row.snapshot_url) && (
                             <button

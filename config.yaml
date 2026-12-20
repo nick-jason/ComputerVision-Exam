@@ -12,6 +12,7 @@ inference:                     # (M1)
   imgsz: 640
   model_pose: models/yolo26n-pose.pt
   model_detect: models/yolo26n.pt        # (M3) cell-phone detector
+  detect_labels: [cell phone, earbuds, smartwatch]  # resolved against the model's own class names
   face_task: models/face_landmarker.task # (M3) MediaPipe face landmarks
   conf: 0.25
   detect_conf: 0.10            # (M3) phone detector confidence (lower = more recall)
@@ -43,15 +44,17 @@ display:                       # (M1)
 
 thresholds:                    # (M2 motion/hand rules, M3 phone/talking/interaction)
   kpt_conf: 0.5
-  head_motion: 0.10           # x shoulder width over head_window_s
-  body_motion: 0.15           # x shoulder width/s over body_window_s
+  head_motion: 0.16           # x shoulder width over head_window_s
+  body_motion: 0.22           # x shoulder width/s over body_window_s
   hand_to_body: 0.35          # wrist within this x shoulder width of torso
   head_window_s: 0.5
   body_window_s: 0.5
-  head_min_duration_s: 0.8     # movement must be sustained this long (excludes flicks)
-  body_min_duration_s: 0.8
+  head_min_duration_s: 1.2     # movement must be sustained this long (excludes flicks)
+  body_min_duration_s: 1.2
   hand_hold_s: 1.0            # wrist must stay near body this long
-  yaw_proxy: 0.25             # head-turn proxy delta that counts as head motion
+  yaw_proxy: 0.35             # head-turn proxy delta that counts as head motion
+  suspicious_threshold: 50    # only events at/above this score (0-100) enter the log
+  suspicious_weights: {phone_use: 50, sleeping: 50, interaction: 30, lean: 30, head_turn: 30, earbuds: 15, smartwatch: 15}
   phone_near: 0.6             # x head size, point-to-box wrist/head distance (M3)
   phone_hold_s: 1.5           # sustained window; needs >=3 near detections (M3)
   talking_cycles: 2           # mouth-open cycles in 3 s (M3; range/peak gates guard precision)
@@ -74,14 +77,16 @@ thresholds:                    # (M2 motion/hand rules, M3 phone/talking/interac
   hands_hidden_hold_s: 3.0    # both wrists out of sight (under the desk)
   stand_rise: 0.6             # shoulders this many shoulder widths above seated level
   hand_raise_hold_s: 1.0
-  # Rules that run. head_turn / lean / hands_hidden are too common in a normal
-  # session, so they stay off until enabled here.
+  # Rules that run (earbuds/smartwatch follow the detector model instead).
+  # head_turn / lean / hands_hidden are too common in a normal session, so
+  # they stay off until enabled here.
   rules: [head_motion, body_motion, hand_to_body, phone_use, talking, interaction, sleeping, walking, stand_up, hand_raise]
 
 events:                        # (M4 active)
-  onset_s: { head_motion: 0.5, body_motion: 0.5, hand_to_body: 1.0, phone_use: 1.5, talking: 1.0, interaction: 1.0, sleeping: 0.5, walking: 0.5, stand_up: 0.3, hand_raise: 0.5, head_turn: 0.5, lean: 0.5, hands_hidden: 0.5 }
+  onset_s: { head_motion: 0.5, body_motion: 0.5, hand_to_body: 1.0, phone_use: 1.5, talking: 1.0, interaction: 1.0, sleeping: 0.5, walking: 0.5, stand_up: 0.3, hand_raise: 0.5, head_turn: 0.5, lean: 0.5, hands_hidden: 0.5, earbuds: 0.5, smartwatch: 0.5 }
   release_s: 0.5
   cooldown_s: 4.0
+  log_enabled: true            # false = pure live analysis + alerts, nothing recorded/logged
 
 recording:                     # (M4 active)
   output_dir: events
@@ -89,7 +94,7 @@ recording:                     # (M4 active)
   post_roll_s: 3
   save_clips: true
   save_snapshots: true
-  max_clip_s: 30               # cap for extending a clip with simultaneous alerts
+  max_clip_s: 15               # total clip length incl. pre-roll; the log keeps full start/end
   snapshot_coalesce_s: 2.0     # reuse one snapshot for alerts within this window
 
 alerts:                        # (M4 active; webhooks need .env, see .env.example)

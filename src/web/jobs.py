@@ -121,7 +121,7 @@ def _restore_analysis_jobs(state: Any) -> None:
                 cur.execute(
                     """
                     SELECT e.job_id, e.behavior, e.track_id, e.confidence,
-                           e.duration_s, e.bbox, e.started_at, e.ended_at
+                           e.duration_s, e.bbox, e.started_at, e.ended_at, e.suspicious_score
                     FROM events e
                     WHERE COALESCE(e.source, 'live') = 'upload'
                       AND e.job_id IS NOT NULL
@@ -141,6 +141,7 @@ def _restore_analysis_jobs(state: Any) -> None:
                 "confidence": float(r[3] or 0.0),
                 "duration_s": float(r[4] or 0.0),
                 "bbox": [int(v) for v in (r[5] or [])],
+                "suspicious_score": int(r[8] or 0),
             }
         )
 

@@ -27,7 +27,9 @@ export interface FrameResult {
   people?: Person[];
   phones?: PhoneBox[];
   counts?: Record<string, number>;
-  alerts?: { behavior: string; track_id: number }[];
+  suspicious_scores?: Record<string, number>;
+  suspicious_threshold?: number;
+  alerts?: { behavior: string; track_id: number; suspicious_score?: number }[];
   active_events?: { behavior: string; track_id: number }[];
   recording?: boolean;
   record_enabled?: boolean;
@@ -74,6 +76,7 @@ export interface EventRow {
   track_id: number;
   behavior: string;
   confidence: number;
+  suspicious_score?: number;
   duration_s: number;
   bbox: number[];
   snapshot_path?: string;

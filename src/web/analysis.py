@@ -42,6 +42,7 @@ def _event_payload(record) -> dict:
         "bbox": [round(float(v)) for v in record.bbox[:4]],
         "snapshot_path": "",
         "clip_path": "",
+        "suspicious_score": int(getattr(record, "suspicious_score", 0)),
     }
 
 
@@ -90,6 +91,9 @@ def analyze_video_file(
         track_cfg=track_cfg,
         events_cfg=events_cfg,
         on_finished_event=collect,
+        # Offline analysis reports every event; the suspicious threshold
+        # only gates the live event log.
+        filter_by_score=False,
     )
 
     start_wall = datetime.now()

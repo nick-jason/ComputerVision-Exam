@@ -83,6 +83,7 @@ class FrameService:
         event_db_writer=None,
         storage_queue: Optional[StorageUploadQueue] = None,
         on_finished_event=None,
+        filter_by_score: bool = True,
     ) -> None:
         self.pipeline = pipeline
         # Optional callable(FinishedEvent) for every finished event, even in
@@ -110,6 +111,8 @@ class FrameService:
             onset_s=events_cfg.get("onset_s", {}),
             release_s=float(events_cfg.get("release_s", 0.5)),
             cooldown_s=float(events_cfg.get("cooldown_s", 4.0)),
+            suspicious_threshold=int((thresholds or {}).get("suspicious_threshold", 50)),
+            filter_by_score=bool(filter_by_score),
         )
 
         recording_cfg = recording_cfg or {}
@@ -122,7 +125,7 @@ class FrameService:
             pre_roll_s=float(recording_cfg.get("pre_roll_s", 5.0)),
             post_roll_s=float(recording_cfg.get("post_roll_s", 3.0)),
             enabled=self.record_enabled and (self.save_snapshots or self.save_clips),
-            max_clip_s=float(recording_cfg.get("max_clip_s", 30.0)),
+            max_clip_s=float(recording_cfg.get("max_clip_s", 15.0)),
             snapshot_coalesce_s=float(recording_cfg.get("snapshot_coalesce_s", 2.0)),
             on_clip_written=self._enqueue_clip_upload
             if storage_queue is not None
@@ -139,12 +142,12 @@ class FrameService:
         )
         alerts_cfg = alerts_cfg or {}
         # No local beep on the server: the browser beeps on ALERT payloads.
+        # Webhooks go to the owner, so a live-only (showcase) session, whose
+        # visitors are not the owner's class, never triggers them.
         self.alerter = Alerter(
             beep_enabled=False,
-            telegram_enabled=self.record_enabled
-            and bool(alerts_cfg.get("telegram", False)),
-            discord_enabled=self.record_enabled
-            and bool(alerts_cfg.get("discord", False)),
+            telegram_enabled=self.record_enabled and bool(alerts_cfg.get("telegram", False)),
+            discord_enabled=self.record_enabled and bool(alerts_cfg.get("discord", False)),
         )
         self._phone_boxes: list = []
         self._latest_frame: Optional[np.ndarray] = None
@@ -238,7 +241,7 @@ class FrameService:
         if updated_boxes is not None:
             self._phone_boxes = updated_boxes
 
-        annotations, counts, active_map = evaluate_behaviors(
+        annotations, counts, active_map, suspicious_by_track = evaluate_behaviors(
             self.tracks, self.thresholds, self.beh_kpt_conf
         )
         bbox_by_track = {
@@ -251,6 +254,7 @@ class FrameService:
             now_perf=result.submitted_at,
             wall_now=wall,
             bbox_by_track=bbox_by_track,
+            suspicious_by_track=suspicious_by_track,
         )
         if self._on_finished_event is not None:
             for record in finished:
@@ -263,6 +267,10 @@ class FrameService:
             self._record(
                 result.poses, frame, result.submitted_at, started, finished, annotations
             )
+        # After _record so the webhook can attach the snapshot. The browser
+        # beep rides the "alerts" payload below.
+        for event in started:
+            self.alerter.notify(event)
 
         people = [
             _serialize_person(
@@ -290,8 +298,17 @@ class FrameService:
             "people": people,
             "phones": phones,
             "counts": counts,
+            "suspicious_scores": {
+                str(int(tid)): int(score) for tid, score in suspicious_by_track.items()
+            },
+            "suspicious_threshold": int(self.thresholds.get("suspicious_threshold", 50)),
             "alerts": [
-                {"behavior": e.behavior, "track_id": int(e.track_id)} for e in started
+                {
+                    "behavior": e.behavior,
+                    "track_id": int(e.track_id),
+                    "suspicious_score": int(e.suspicious_score),
+                }
+                for e in started
             ],
             "active_events": [
                 {"track_id": int(tid), "behavior": behavior}
@@ -343,7 +360,6 @@ class FrameService:
                     event.started_perf,
                     event.started_wall,
                 )
-            self.alerter.notify(event)
         for record in finished:
             self.event_logger.log(record)
         if not self.recorder.is_recording:

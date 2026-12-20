@@ -41,13 +41,15 @@ long enough. All thresholds are in [`config.yaml`](config.yaml) under `threshold
 
 | Tag | Event name | What triggers it |
 |---|---|---|
-| `HEAD` | `head_motion` | Head moving or turning, sustained ≥0.8 s |
-| `BODY` | `body_motion` | Body moving, sustained ≥0.8 s |
+| `HEAD` | `head_motion` | Head moving or turning, sustained ≥1.2 s |
+| `BODY` | `body_motion` | Body moving, sustained ≥1.2 s |
 | `HAND` | `hand_to_body` | A wrist held close to the torso for ≥1 s |
 | `PHONE` | `phone_use` | A detected phone near the hand or head for ≥1.5 s |
+| `BUDS` | `earbuds` | Detected earbuds at the ear *(needs a custom-trained detector model; see `PANDUAN_TRAINING.md`)* |
+| `WATCH` | `smartwatch` | Detected smartwatch at a wrist *(needs a custom-trained detector model; see `PANDUAN_TRAINING.md`)* |
 | `TALK` | `talking` | The mouth repeatedly opening and closing (face landmarks) |
 | `INTERACT` | `interaction` | Two people close together and facing each other for ≥1 s |
-| `SLEEP` | `sleeping` | Lying down or head down and still for several seconds |
+| `SLEEP` | `sleeping` | Lying down or head down and still for several seconds, with eyes closed when face landmarks are available |
 | `WALK` | `walking` | Moving across the frame with a walking gait |
 | `STAND` | `stand_up` | Standing up from a seated position |
 | `RAISE` | `hand_raise` | A hand held up above head level for ≥1 s |
@@ -61,6 +63,23 @@ to `thresholds.rules` in `config.yaml`.
 
 When several behaviors start together for the same person, they share one
 snapshot and clip and are logged as one row, for example `hand_to_body+phone_use`.
+A clip is at most 15 seconds, pre-roll included (`recording.max_clip_s`); the log
+row keeps the full start and end times.
+
+Each person also gets a **suspicious score (0–100)** from sustained signals only:
+phone use, sleeping, interaction with another person, excessive lean/head-turn,
+and (with a custom detector model) earbuds at the ear or a smartwatch at the
+wrist. Ordinary movement adds nothing. Only events at or above
+`thresholds.suspicious_threshold` (default 50; weights under
+`thresholds.suspicious_weights`) are created and logged, and the score is stored
+on each log row. Phone use or sleeping reaches 50 alone; head or body motion,
+talking, walking, standing up and raising a hand are logged only while the same
+person's score is already 50 or more.
+
+Set `events.log_enabled: false` (desktop) to run pure live analysis with alerts
+and no recording or log at all. In the web app, the showcase account already runs
+live-only: it gets the browser beep, but never sends Telegram or Discord
+webhooks. Offline video analysis still reports every event, regardless of score.
 
 ---
 
@@ -171,7 +190,9 @@ npm run dev                     # open http://localhost:5173
 ```
 
 Sign in as `owner` or `showcase`. If the passwords in `.env` are empty,
-development defaults are used and the server prints a warning.
+development defaults are used and the server prints a warning. The server refuses
+to start on any `--host` other than this machine while an account still has a
+default password.
 
 For **local testing only**, add `LCV_ALLOW_QUICK_LOGIN=true` to `.env` and
 restart the backend to get one-click **Login as owner** / **Login as showcase**
@@ -184,7 +205,7 @@ buttons. Turn it off before exposing the server to the internet.
 | Live analysis | Yes | Yes, up to 5 minutes per session (`web.showcase_session_max_s`) |
 | Events saved | Yes, in `events/owner/` (or Supabase) | Never; only a log in the browser |
 | Event log page | Yes | No |
-| Video analysis uploads | Yes | Yes (annotated output kept in Storage; original discarded) |
+| Video analysis uploads | Yes | Yes (annotated output kept in Storage; original discarded), one at a time |
 
 There are exactly these two accounts, with no sign-up. Only one live
 session can run at a time, because both share one GPU pipeline.

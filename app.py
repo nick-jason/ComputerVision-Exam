@@ -25,6 +25,8 @@ import yaml
 
 from src.behaviors import (
     body_motion,
+    device_presence,
+    earbuds_near_person,
     hand_raise,
     hand_to_body,
     hands_hidden,
@@ -35,7 +37,9 @@ from src.behaviors import (
     phone_near_person,
     phone_use,
     sleeping,
+    smartwatch_near_person,
     stand_up,
+    suspicious_score,
     talking,
     walking,
 )
@@ -57,6 +61,7 @@ DEFAULTS: dict[str, Any] = {
         "imgsz": 640,
         "model_pose": "models/yolo26n-pose.pt",
         "model_detect": "models/yolo26n.pt",
+        "detect_labels": ["cell phone", "earbuds", "smartwatch"],
         "face_task": "models/face_landmarker.task",
         "conf": 0.25,
         "detect_conf": 0.10,
@@ -71,15 +76,25 @@ DEFAULTS: dict[str, Any] = {
     "tracking": {"tracker": "bytetrack.yaml", "window_s": 10.0, "stale_s": 2.0},
     "thresholds": {
         "kpt_conf": 0.5,
-        "head_motion": 0.10,
-        "body_motion": 0.15,
+        "head_motion": 0.16,
+        "body_motion": 0.22,
         "hand_to_body": 0.35,
         "head_window_s": 0.5,
         "body_window_s": 0.5,
-        "head_min_duration_s": 0.8,
-        "body_min_duration_s": 0.8,
+        "head_min_duration_s": 1.2,
+        "body_min_duration_s": 1.2,
         "hand_hold_s": 1.0,
-        "yaw_proxy": 0.25,
+        "yaw_proxy": 0.35,
+        "suspicious_threshold": 50,
+        "suspicious_weights": {
+            "phone_use": 50,
+            "sleeping": 50,
+            "interaction": 30,
+            "lean": 30,
+            "head_turn": 30,
+            "earbuds": 15,
+            "smartwatch": 15,
+        },
         "phone_near": 0.6,
         "phone_hold_s": 1.5,
         "talking_cycles": 2,
@@ -125,9 +140,12 @@ DEFAULTS: dict[str, Any] = {
             "head_turn": 0.5,
             "lean": 0.5,
             "hands_hidden": 0.5,
+            "earbuds": 0.5,
+            "smartwatch": 0.5,
         },
         "release_s": 0.5,
         "cooldown_s": 4.0,
+        "log_enabled": True,
     },
     "recording": {
         "output_dir": "events",
@@ -135,7 +153,7 @@ DEFAULTS: dict[str, Any] = {
         "post_roll_s": 3.0,
         "save_clips": True,
         "save_snapshots": True,
-        "max_clip_s": 30.0,
+        "max_clip_s": 15.0,
         "snapshot_coalesce_s": 2.0,
     },
     "alerts": {"beep": True, "telegram": False, "discord": False},
@@ -194,43 +212,54 @@ def _as_source(value: Any) -> Any:
 
 def evaluate_behaviors(
     tracker: TrackManager, thresholds: dict, kpt_conf: float
-) -> tuple[dict[int, str], dict[str, int], dict[int, dict[str, float]]]:
+) -> tuple[dict[int, str], dict[str, int], dict[int, dict[str, float]], dict[int, int]]:
     """Evaluate M2+M3 rules for every tracked person.
 
     Returns (per-track overlay tags, active counts, active behavior map for
-    the event manager). Tags look like ``"HEAD HAND PHONE"`` and are drawn
-    next to the track ID; the map uses canonical names (``head_motion``…)
-    with the person's pose confidence as the value.
+    the event manager, per-track suspicious score 0-100). Tags look like
+    ``"HEAD HAND PHONE"`` and are drawn next to the track ID; the map uses
+    canonical names (``head_motion``…) with the person's pose confidence
+    as the value.
     """
     counts = {
         "head": 0, "body": 0, "hand": 0, "phone": 0, "talk": 0,
         "interact": 0, "sleep": 0, "walk": 0,
         "turn": 0, "lean": 0, "hidden": 0, "stand": 0, "raise": 0,
+        "buds": 0, "watch": 0,
     }
-    enabled_rules = set(thresholds.get("rules") or [])
+    # Without a `rules` key the eight core rules run.
+    enabled_rules = set(
+        thresholds["rules"]
+        if "rules" in thresholds
+        else (
+            "head_motion", "body_motion", "hand_to_body", "phone_use",
+            "talking", "interaction", "sleeping", "walking",
+        )
+    )
     tags_by_track: dict[int, list[str]] = {}
+    signals_by_track: dict[int, dict[str, float]] = {}
     for track_id, state in tracker.tracks.items():
         tags: list[str] = []
-        if head_motion(
+        if "head_motion" in enabled_rules and head_motion(
             state,
             kpt_conf=kpt_conf,
-            threshold=float(thresholds.get("head_motion", 0.10)),
+            threshold=float(thresholds.get("head_motion", 0.16)),
             window_s=float(thresholds.get("head_window_s", 0.5)),
-            yaw_threshold=float(thresholds.get("yaw_proxy", 0.25)),
-            min_duration_s=float(thresholds.get("head_min_duration_s", 0.8)),
+            yaw_threshold=float(thresholds.get("yaw_proxy", 0.35)),
+            min_duration_s=float(thresholds.get("head_min_duration_s", 1.2)),
         ).active:
             tags.append("HEAD")
             counts["head"] += 1
-        if body_motion(
+        if "body_motion" in enabled_rules and body_motion(
             state,
             kpt_conf=kpt_conf,
-            threshold=float(thresholds.get("body_motion", 0.15)),
+            threshold=float(thresholds.get("body_motion", 0.22)),
             window_s=float(thresholds.get("body_window_s", 0.5)),
-            min_duration_s=float(thresholds.get("body_min_duration_s", 0.8)),
+            min_duration_s=float(thresholds.get("body_min_duration_s", 1.2)),
         ).active:
             tags.append("BODY")
             counts["body"] += 1
-        if hand_to_body(
+        if "hand_to_body" in enabled_rules and hand_to_body(
             state,
             kpt_conf=kpt_conf,
             threshold=float(thresholds.get("hand_to_body", 0.35)),
@@ -238,12 +267,13 @@ def evaluate_behaviors(
         ).active:
             tags.append("HAND")
             counts["hand"] += 1
-        if phone_use(
+        if "phone_use" in enabled_rules and phone_use(
             state, hold_s=float(thresholds.get("phone_hold_s", 1.5))
         ).active:
             tags.append("PHONE")
             counts["phone"] += 1
-        if talking(
+            signals_by_track.setdefault(int(track_id), {})["phone_use"] = 1.0
+        if "talking" in enabled_rules and talking(
             state,
             cycles_threshold=int(thresholds.get("talking_cycles", 3)),
             std_threshold=float(thresholds.get("talking_std", 0.03)),
@@ -251,7 +281,7 @@ def evaluate_behaviors(
         ).active:
             tags.append("TALK")
             counts["talk"] += 1
-        if sleeping(
+        if "sleeping" in enabled_rules and sleeping(
             state,
             kpt_conf=kpt_conf,
             window_s=float(thresholds.get("sleeping_window_s", 5.0)),
@@ -261,7 +291,8 @@ def evaluate_behaviors(
         ).active:
             tags.append("SLEEP")
             counts["sleep"] += 1
-        if walking(
+            signals_by_track.setdefault(int(track_id), {})["sleeping"] = 1.0
+        if "walking" in enabled_rules and walking(
             state,
             kpt_conf=kpt_conf,
             window_s=float(thresholds.get("walking_window_s", 1.2)),
@@ -271,22 +302,34 @@ def evaluate_behaviors(
         ).active:
             tags.append("WALK")
             counts["walk"] += 1
-        if "head_turn" in enabled_rules and head_turn(
+        # Lean/head-turn always feed the suspicious score (their share
+        # scales the points); the overlay tag/event stays rule-gated.
+        turn_result = head_turn(
             state,
             kpt_conf=kpt_conf,
             threshold=float(thresholds.get("head_turn", 0.35)),
             hold_s=float(thresholds.get("head_turn_hold_s", 1.0)),
-        ).active:
-            tags.append("TURN")
-            counts["turn"] += 1
-        if "lean" in enabled_rules and lean(
+        )
+        if turn_result.active:
+            signals_by_track.setdefault(int(track_id), {})["head_turn"] = float(
+                turn_result.score
+            )
+            if "head_turn" in enabled_rules:
+                tags.append("TURN")
+                counts["turn"] += 1
+        lean_result = lean(
             state,
             kpt_conf=kpt_conf,
             threshold=float(thresholds.get("lean", 0.35)),
             hold_s=float(thresholds.get("lean_hold_s", 1.5)),
-        ).active:
-            tags.append("LEAN")
-            counts["lean"] += 1
+        )
+        if lean_result.active:
+            signals_by_track.setdefault(int(track_id), {})["lean"] = float(
+                lean_result.score
+            )
+            if "lean" in enabled_rules:
+                tags.append("LEAN")
+                counts["lean"] += 1
         if "hands_hidden" in enabled_rules and hands_hidden(
             state,
             kpt_conf=min(kpt_conf, 0.3),
@@ -308,6 +351,15 @@ def evaluate_behaviors(
         ).active:
             tags.append("RAISE")
             counts["raise"] += 1
+        buds_on, watch_on = device_presence(state)
+        if buds_on:
+            tags.append("BUDS")
+            counts["buds"] += 1
+            signals_by_track.setdefault(int(track_id), {})["earbuds"] = 1.0
+        if watch_on:
+            tags.append("WATCH")
+            counts["watch"] += 1
+            signals_by_track.setdefault(int(track_id), {})["smartwatch"] = 1.0
         if tags:
             tags_by_track[int(track_id)] = tags
 
@@ -317,13 +369,14 @@ def evaluate_behaviors(
         gap_threshold=float(thresholds.get("interaction_gap", 0.5)),
         hold_s=float(thresholds.get("interaction_hold_s", 1.0)),
     ):
-        if not pair_result.result.active:
+        if "interaction" not in enabled_rules or not pair_result.result.active:
             continue
         counts["interact"] += 1
         for pid in pair_result.pair:
             person_tags = tags_by_track.setdefault(int(pid), [])
             if "INTERACT" not in person_tags:
                 person_tags.append("INTERACT")
+            signals_by_track.setdefault(int(pid), {})["interaction"] = 1.0
 
     annotations = {
         track_id: " ".join(tags) for track_id, tags in tags_by_track.items() if tags
@@ -343,6 +396,8 @@ def evaluate_behaviors(
         "HIDDEN": "hands_hidden",
         "STAND": "stand_up",
         "RAISE": "hand_raise",
+        "BUDS": "earbuds",
+        "WATCH": "smartwatch",
     }
     active_map: dict[int, dict[str, float]] = {}
     for track_id, tags in tags_by_track.items():
@@ -352,7 +407,12 @@ def evaluate_behaviors(
             behavior = behavior_by_tag.get(tag)
             if behavior:
                 active_map.setdefault(int(track_id), {})[behavior] = confidence
-    return annotations, counts, active_map
+    weights = thresholds.get("suspicious_weights") or {}
+    suspicious_by_track = {
+        int(tid): suspicious_score(signals_by_track.get(int(tid), {}), weights)
+        for tid in tracker.tracks
+    }
+    return annotations, counts, active_map, suspicious_by_track
 
 
 def _load_model(cls, weights: str, device: str, imgsz: int, **kwargs):
@@ -387,27 +447,40 @@ def _apply_pipeline_result(
     thresholds: dict,
     kpt_conf: float,
 ):
-    """Record phone/face samples from one pipeline result into the tracker.
+    """Record phone/device/face samples from one pipeline result.
 
-    Returns the new phone-box list when the detector ran this frame
+    Returns the new detector-box list when the detector ran this frame
     (possibly empty), or None when it did not run (keep showing the last
     detector output)."""
     updated_boxes = None
     if result.detector_ran:
         updated_boxes = result.phones
+        phone_boxes = [
+            b for b in result.phones if getattr(b, "label", "cell phone") == "cell phone"
+        ]
+        earbud_boxes = [b for b in result.phones if getattr(b, "label", "") == "earbuds"]
+        watch_boxes = [b for b in result.phones if getattr(b, "label", "") == "smartwatch"]
         for det in result.poses:
             if det.track_id is None:
                 continue
             near, score = phone_near_person(
                 det.keypoints,
                 det.bbox,
-                result.phones,
+                phone_boxes,
                 kpt_conf=kpt_conf,
                 near_threshold=float(thresholds.get("phone_near", 0.6)),
             )
             tracks.add_phone(int(det.track_id), result.submitted_at, near, score)
+            buds_near, _ = earbuds_near_person(det.keypoints, det.bbox, earbud_boxes, kpt_conf=kpt_conf)
+            watch_near, _ = smartwatch_near_person(
+                det.keypoints, det.bbox, watch_boxes, kpt_conf=kpt_conf
+            )
+            tracks.add_device(int(det.track_id), result.submitted_at, buds_near, watch_near)
+    ears = getattr(result, "ears", {}) or {}
     for track_id, mar in result.faces.items():
-        tracks.add_face(int(track_id), result.submitted_at, mar)
+        tracks.add_face(
+            int(track_id), result.submitted_at, mar, ear=ears.get(int(track_id))
+        )
     return updated_boxes
 
 
@@ -477,6 +550,7 @@ def main(argv: list[str] | None = None) -> int:
             imgsz=int(inference_cfg.get("detect_imgsz", 960)),
             conf=float(inference_cfg.get("detect_conf", 0.10)),
             iou=float(inference_cfg.get("iou", 0.7)),
+            labels=tuple(inference_cfg.get("detect_labels") or ()) or None,
             quantize=quantize_cfg,
         )
         if inference_cfg.get("warmup", True):
@@ -520,7 +594,9 @@ def main(argv: list[str] | None = None) -> int:
         onset_s=events_cfg.get("onset_s", {}),
         release_s=float(events_cfg.get("release_s", 0.5)),
         cooldown_s=float(events_cfg.get("cooldown_s", 4.0)),
+        suspicious_threshold=int(thresholds.get("suspicious_threshold", 50)),
     )
+    log_enabled = bool(events_cfg.get("log_enabled", True))
     rec_output_dir = str(recording_cfg.get("output_dir", "events"))
     save_snapshots = bool(recording_cfg.get("save_snapshots", True))
     save_clips = bool(recording_cfg.get("save_clips", True))
@@ -528,12 +604,14 @@ def main(argv: list[str] | None = None) -> int:
         output_dir=rec_output_dir,
         pre_roll_s=float(recording_cfg.get("pre_roll_s", 5.0)),
         post_roll_s=float(recording_cfg.get("post_roll_s", 3.0)),
-        enabled=save_snapshots or save_clips,
-        max_clip_s=float(recording_cfg.get("max_clip_s", 30.0)),
+        enabled=log_enabled and (save_snapshots or save_clips),
+        max_clip_s=float(recording_cfg.get("max_clip_s", 15.0)),
         snapshot_coalesce_s=float(recording_cfg.get("snapshot_coalesce_s", 2.0)),
     )
     event_logger: EventLogger | None = None
     try:
+        if not log_enabled:
+            raise RuntimeError("event log disabled by config (live analysis + alerts only)")
         event_logger = EventLogger(output_dir=rec_output_dir)
         print(f"[m1] event log ready ({rec_output_dir}/events.csv)")
     except Exception as exc:
@@ -639,8 +717,8 @@ def main(argv: list[str] | None = None) -> int:
             # (src/pipeline.py); results are applied above per pose result.
 
             # Evaluate once per processed frame, after cadence samples land.
-            annotations, behavior_counts, active_map = evaluate_behaviors(
-                tracks, thresholds, beh_kpt_conf
+            annotations, behavior_counts, active_map, suspicious_by_track = (
+                evaluate_behaviors(tracks, thresholds, beh_kpt_conf)
             )
 
             bbox_by_track = {
@@ -653,6 +731,7 @@ def main(argv: list[str] | None = None) -> int:
                 now_perf=frame_time,
                 wall_now=datetime.now(),
                 bbox_by_track=bbox_by_track,
+                suspicious_by_track=suspicious_by_track,
             )
 
             draw_pose(
@@ -682,7 +761,8 @@ def main(argv: list[str] | None = None) -> int:
                     f'body {behavior_counts["body"]} hand {behavior_counts["hand"]}',
                     f'phone {behavior_counts["phone"]} talk {behavior_counts["talk"]} '
                     f'interact {behavior_counts["interact"]} sleep {behavior_counts["sleep"]} '
-                    f'walk {behavior_counts["walk"]}',
+                    f'walk {behavior_counts["walk"]} buds {behavior_counts["buds"]} '
+                    f'watch {behavior_counts["watch"]}',
                 ]
                 if async_pose is not None:
                     stale = f"{seq - result_seq}f" if result_seq >= 0 else "-"
@@ -695,6 +775,8 @@ def main(argv: list[str] | None = None) -> int:
                     hud.append(f"ALERT {first_event.behavior} #{first_event.track_id}")
                 elif recorder.is_recording:
                     hud.append("REC")
+                if not log_enabled:
+                    hud.append("LOG OFF")
                 if args.profile:
                     hud.append(f"frame {seq}  {frame_source.backend_name}")
                 draw_hud(frame, hud)
@@ -750,67 +832,9 @@ def main(argv: list[str] | None = None) -> int:
                     f"I{behavior_counts['interact']} "
                     f"SL{behavior_counts['sleep']} WK{behavior_counts['walk']}"
                 )
-                debug = ""
-                if args.profile and detections and detections[0].track_id is not None:
-                    state0 = tracks.get(int(detections[0].track_id))
-                    if state0 is not None:
-                        mar_str = "none"
-                        if state0.face_samples:
-                            mar_latest = state0.face_samples[-1].mar
-                            mar_str = (
-                                f"{mar_latest:.3f}" if mar_latest is not None else "none"
-                            )
-                        phone_latest = state0.phone_samples[-1] if state0.phone_samples else None
-                        phone_near_count = sum(
-                            1 for s in state0.phone_window(1.5) if s.near
-                        )
-                        phone_score = (
-                            f"{phone_latest.score:.2f}"
-                            if phone_latest is not None and phone_latest.score != float("inf")
-                            else "inf"
-                        )
-                        talk_result = talking(
-                            state0,
-                            cycles_threshold=int(thresholds.get("talking_cycles", 3)),
-                            std_threshold=float(thresholds.get("talking_std", 0.02)),
-                            open_peak=float(thresholds.get("talking_peak", 0.22)),
-                        )
-                        hand_result = hand_to_body(
-                            state0,
-                            kpt_conf=beh_kpt_conf,
-                            threshold=float(thresholds.get("hand_to_body", 0.35)),
-                            hold_s=float(thresholds.get("hand_hold_s", 1.0)),
-                        )
-                        sleep_result = sleeping(
-                            state0,
-                            kpt_conf=beh_kpt_conf,
-                            window_s=float(thresholds.get("sleeping_window_s", 5.0)),
-                            min_duration_s=float(thresholds.get("sleep_min_duration_s", 4.0)),
-                            still_threshold=float(thresholds.get("sleep_still_threshold", 0.10)),
-                            posture_fraction=float(thresholds.get("sleep_posture_fraction", 0.8)),
-                        )
-                        walk_result = walking(
-                            state0,
-                            kpt_conf=beh_kpt_conf,
-                            window_s=float(thresholds.get("walking_window_s", 1.2)),
-                            min_duration_s=float(thresholds.get("walking_min_duration_s", 1.2)),
-                            speed_threshold=float(thresholds.get("walking_speed", 0.12)),
-                            gait_threshold=float(thresholds.get("walking_gait", 0.6)),
-                        )
-                        debug = (
-                            f" mar={mar_str}"
-                            f" face_n={len(state0.face_window(3.0))}"
-                            f' talk="{talk_result.detail}"'
-                            f' hand_score={hand_result.score:.2f} hand="{hand_result.detail}"'
-                            f' sleep="{sleep_result.detail}" walk="{walk_result.detail}"'
-                            f" phone_n={len(state0.phone_window(1.5))}"
-                            f" phone_near_n={phone_near_count}"
-                            f" phone_latest={phone_latest.near if phone_latest else '-'}"
-                            f" phone_score={phone_score}"
-                        )
                 print(
                     f"[m1] fps={fps.value:5.1f} infer={infer_ms:5.1f}ms "
-                    f"people={len(detections)} behaviors={counts_str}{extra}{debug}"
+                    f"people={len(detections)} behaviors={counts_str}{extra}"
                 )
                 last_report = now
     except KeyboardInterrupt:

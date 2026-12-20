@@ -33,6 +33,7 @@ class _PendingClip:
     track_id: int
     start_perf: float
     end_perf: float
+    limit_perf: float
     frames: list = field(default_factory=list)
 
 
@@ -44,7 +45,7 @@ class Recorder:
         post_roll_s: float = 3.0,
         fps_hint: float = 30.0,
         enabled: bool = True,
-        max_clip_s: float = 30.0,
+        max_clip_s: float = 15.0,
         snapshot_coalesce_s: float = 2.0,
         on_clip_written=None,
     ) -> None:
@@ -144,28 +145,28 @@ class Recorder:
         Coalescing: if a clip for the same track is already recording, the
         new alert joins it — the existing path is returned and the post-roll
         end is extended — instead of writing an overlapping duplicate clip.
-        A clip is never extended beyond ``max_clip_s`` from its start.
+        A clip, pre-roll included, never runs longer than ``max_clip_s``.
         """
         if not self.enabled:
             return ""
         now = float(start_perf)
         with self._lock:
             for clip in self._pending:
-                if (
-                    clip.track_id == int(track_id)
-                    and now <= clip.end_perf
-                    and now - clip.start_perf <= self.max_clip_s
-                ):
-                    clip.end_perf = max(clip.end_perf, now + self.post_roll_s)
+                if clip.track_id == int(track_id) and now <= clip.end_perf:
+                    clip.end_perf = min(
+                        clip.limit_perf, max(clip.end_perf, now + self.post_roll_s)
+                    )
                     return str(clip.path)
 
             path = self._unique_path(self.clips_dir, self._stem(behavior, track_id, started_wall), ".mp4")
+            limit = (self._ring[0][0] if self._ring else now) + self.max_clip_s
             clip = _PendingClip(
                 path=path,
                 behavior=str(behavior),
                 track_id=int(track_id),
                 start_perf=now,
-                end_perf=now + self.post_roll_s,
+                end_perf=min(limit, now + self.post_roll_s),
+                limit_perf=limit,
                 frames=list(self._ring),
             )
             self._pending.append(clip)
