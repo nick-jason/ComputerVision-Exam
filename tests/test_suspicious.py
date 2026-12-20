@@ -1,4 +1,4 @@
-"""Tests for the suspicious-score function (0-100).
+"""Tests for the building/fading suspicious score.
 
 Run: python -m unittest discover -s tests -v
 """
@@ -9,45 +9,66 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.behaviors.suspicious import suspicious_score  # noqa: E402
+from src.behaviors.suspicious import SuspicionScorer  # noqa: E402
 
 
-class TestSuspiciousScore(unittest.TestCase):
-    def test_no_signals_is_zero(self):
-        self.assertEqual(suspicious_score({}), 0)
+def run(scorer, seconds, signals_at, start=0.0, step=0.1, seats=None, track_id=1):
+    """Feed ``signals_at(t)`` for ``seconds``; returns (active_map, scores)."""
+    out = ({}, {})
+    for i in range(int(round(seconds / step))):
+        t = start + i * step
+        active = {track_id: {name: 0.9 for name in signals_at(t)}}
+        out = scorer.step(t, active, {track_id: signals_at(t)}, [track_id], seats)
+    return out
 
-    def test_phone_alone(self):
-        self.assertEqual(suspicious_score({"phone_use": 1.0}), 50)
 
-    def test_sleeping_alone_reaches_the_threshold(self):
-        self.assertEqual(suspicious_score({"sleeping": 1.0}), 50)
+class TestSuspicionScorer(unittest.TestCase):
+    def test_nothing_and_normal_motion_score_zero(self):
+        scorer = SuspicionScorer()
+        active, scores = run(scorer, 30, lambda t: {"head_motion": 1.0, "walking": 1.0})
+        self.assertEqual((active, scores), ({}, {1: 0}))
 
-    def test_interaction_alone(self):
-        self.assertEqual(suspicious_score({"interaction": 1.0}), 30)
+    def test_phone_builds_up_to_an_episode_with_reason(self):
+        scorer = SuspicionScorer()
+        active, _ = run(scorer, 1, lambda t: {"phone_use": 1.0})
+        self.assertNotIn("suspicious", active[1])
+        self.assertIn("phone_use", active[1])  # strong evidence is its own event
+        active, scores = run(scorer, 3, lambda t: {"phone_use": 1.0}, start=1.0)
+        self.assertIn("suspicious", active[1])
+        self.assertGreaterEqual(scores[1], 50)
+        self.assertEqual(scorer.reasons(1), ["phone_use"])
 
-    def test_lean_scales_with_share(self):
-        self.assertEqual(suspicious_score({"lean": 0.8}), 24)
+    def test_short_glances_never_flag(self):
+        scorer = SuspicionScorer()
+        active, scores = run(scorer, 120, lambda t: {"head_turn": 1.0} if t % 5 < 1 else {})
+        self.assertNotIn(1, active)
+        self.assertLess(scores[1], 50)
 
-    def test_lean_and_head_turn_share_one_bucket(self):
-        # lean/head_turn together still cap at the 30-point bucket.
-        self.assertEqual(suspicious_score({"lean": 1.0, "head_turn": 1.0}), 30)
-        self.assertEqual(suspicious_score({"lean": 0.5, "head_turn": 1.0}), 30)
+    def test_stays_on_until_it_fades_below_off(self):
+        scorer = SuspicionScorer()
+        run(scorer, 4, lambda t: {"phone_use": 1.0})
+        peak = scorer.score(1)
+        active, scores = run(scorer, 3, lambda t: {}, start=4.0)
+        self.assertIn("suspicious", active[1])  # faded, still above off (30)
+        self.assertLess(scores[1], peak)
+        active, _ = run(scorer, 18, lambda t: {}, start=7.0)
+        self.assertNotIn(1, active)
 
-    def test_combination_clamps_at_100(self):
-        signals = {"phone_use": 1.0, "interaction": 1.0, "lean": 1.0}
-        self.assertEqual(suspicious_score(signals), 100)
+    def test_fades_while_out_of_view(self):
+        scorer = SuspicionScorer()
+        run(scorer, 4, lambda t: {"phone_use": 1.0})
+        before = scorer.score(1)
+        scorer.update(34.0, {1: {}})  # 30 s gap
+        self.assertLess(scorer.score(1), 0.2 * before)
 
-    def test_normal_motion_adds_nothing(self):
-        signals = {"head_motion": 1.0, "body_motion": 1.0, "walking": 1.0}
-        self.assertEqual(suspicious_score(signals), 0)
-
-    def test_devices_add_points(self):
-        self.assertEqual(suspicious_score({"earbuds": 1.0}), 15)
-        self.assertEqual(suspicious_score({"smartwatch": 1.0}), 15)
-
-    def test_weights_override(self):
-        weights = {"phone_use": 10}
-        self.assertEqual(suspicious_score({"phone_use": 1.0}, weights), 10)
+    def test_score_follows_the_seat_across_track_ids(self):
+        scorer = SuspicionScorer()
+        run(scorer, 1, lambda t: {"phone_use": 1.0})
+        run(scorer, 2, lambda t: {"phone_use": 1.0}, start=1.0, seats={1: "A"})
+        before = scorer.score("A")
+        self.assertGreater(before, 60)  # the unseated second was not lost
+        _, scores = run(scorer, 0.1, lambda t: {}, start=3.0, seats={9: "A"}, track_id=9)
+        self.assertGreater(scores[9], 0.9 * before)
 
 
 if __name__ == "__main__":

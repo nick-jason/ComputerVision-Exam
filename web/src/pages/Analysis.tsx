@@ -3,7 +3,9 @@ import { cancelAnalysis, fetchAnalysisJobs, uploadAnalysis } from "../api";
 import { ConfirmDialog } from "../components/Modal";
 import { StatusBadge, active, when } from "../components/JobDetail";
 import { Icon } from "../components/Icon";
-import type { AnalysisJob } from "../types";
+import { SeatOverlay, SeatPanel } from "../components/SeatEditor";
+import { loadSeats } from "../lib/seats";
+import type { AnalysisJob, Seat } from "../types";
 
 export default function Analysis() {
   const [jobs, setJobs] = useState<AnalysisJob[]>([]);
@@ -12,6 +14,24 @@ export default function Analysis() {
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<AnalysisJob | null>(null);
+
+  // The chosen file waits here so seats can be drawn on it before uploading.
+  const [picked, setPicked] = useState<{ file: File; url: string } | null>(null);
+  const [seats, setSeats] = useState<Seat[]>([]);
+  const [noPreview, setNoPreview] = useState(false);
+
+  useEffect(() => {
+    if (!picked) return;
+    return () => URL.revokeObjectURL(picked.url);
+  }, [picked]);
+
+  function pick(file: File | undefined): void {
+    if (!file || uploading) return;
+    setError(null);
+    setSeats([]);
+    setNoPreview(false);
+    setPicked({ file, url: URL.createObjectURL(file) });
+  }
 
   useEffect(() => {
     const tick = () => {
@@ -24,13 +44,14 @@ export default function Analysis() {
     return () => window.clearInterval(timer);
   }, []);
 
-  async function handleUpload(file: File | undefined): Promise<void> {
-    if (!file || uploading) return;
+  async function handleUpload(file: File): Promise<void> {
+    if (uploading) return;
+    setPicked(null);
     setUploading(true);
     setPct(0);
     setError(null);
     try {
-      await uploadAnalysis(file, (p) => setPct(p));
+      await uploadAnalysis(file, (p) => setPct(p), seats);
       setJobs(await fetchAnalysisJobs());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
@@ -69,7 +90,7 @@ export default function Analysis() {
         onDrop={(e) => {
           e.preventDefault();
           setDragOver(false);
-          void handleUpload(e.dataTransfer.files?.[0]);
+          pick(e.dataTransfer.files?.[0]);
         }}
       >
         <p>Drag and drop a video (MP4/WebM/MOV, max 500 MB / 10 minutes)</p>
@@ -82,7 +103,7 @@ export default function Analysis() {
             accept="video/*,.mp4,.webm,.mov,.mkv,.avi"
             disabled={uploading}
             onChange={(e) => {
-              void handleUpload(e.target.files?.[0]);
+              pick(e.target.files?.[0]);
               e.target.value = "";
             }}
           />
@@ -103,6 +124,31 @@ export default function Analysis() {
           </>
         )}
       </div>
+
+      {picked && (
+        <>
+          <h3 className="jobs-title">{picked.file.name}</h3>
+          {noPreview ? (
+            <p className="muted">
+              This browser cannot preview the file, so seats cannot be drawn here. "Use seats from Live" still works.
+            </p>
+          ) : (
+            <div className="seat-preview">
+              <video src={`${picked.url}#t=0.1`} muted playsInline preload="auto" onError={() => setNoPreview(true)} />
+              <SeatOverlay seats={seats} onChange={setSeats} />
+            </div>
+          )}
+          <p className="events-actions">
+            <button type="button" className="secondary-btn tone tone-violet" onClick={() => setSeats(loadSeats())}>
+              Use seats from Live
+            </button>
+            <button type="button" className="secondary-btn tone tone-amber" onClick={() => setPicked(null)}>
+              Cancel
+            </button>
+          </p>
+          <SeatPanel seats={seats} onChange={setSeats} onDone={() => void handleUpload(picked.file)} doneLabel="Analyze video" />
+        </>
+      )}
 
       <h3 className="jobs-title">Your analysis jobs</h3>
       {jobs.length === 0 ? (

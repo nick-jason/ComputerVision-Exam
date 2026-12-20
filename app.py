@@ -39,7 +39,7 @@ from src.behaviors import (
     sleeping,
     smartwatch_near_person,
     stand_up,
-    suspicious_score,
+    SuspicionScorer,
     talking,
     walking,
 )
@@ -86,15 +86,18 @@ DEFAULTS: dict[str, Any] = {
         "hand_hold_s": 1.0,
         "yaw_proxy": 0.35,
         "suspicious_threshold": 50,
+        "suspicious_off": 30,
+        "suspicious_tau_s": 15.0,
         "suspicious_weights": {
-            "phone_use": 50,
-            "sleeping": 50,
-            "interaction": 30,
-            "lean": 30,
-            "head_turn": 30,
-            "earbuds": 15,
-            "smartwatch": 15,
+            "phone_use": 30,
+            "earbuds": 30,
+            "interaction": 10,
+            "sleeping": 10,
+            "lean": 8,
+            "head_turn": 8,
+            "smartwatch": 4,
         },
+        "suspicious_record": ["phone_use", "earbuds", "sleeping"],
         "phone_near": 0.6,
         "phone_hold_s": 1.5,
         "talking_cycles": 2,
@@ -142,6 +145,7 @@ DEFAULTS: dict[str, Any] = {
             "hands_hidden": 0.5,
             "earbuds": 0.5,
             "smartwatch": 0.5,
+            "suspicious": 0.0,
         },
         "release_s": 0.5,
         "cooldown_s": 4.0,
@@ -212,11 +216,11 @@ def _as_source(value: Any) -> Any:
 
 def evaluate_behaviors(
     tracker: TrackManager, thresholds: dict, kpt_conf: float
-) -> tuple[dict[int, str], dict[str, int], dict[int, dict[str, float]], dict[int, int]]:
+) -> tuple[dict[int, str], dict[str, int], dict[int, dict[str, float]], dict[int, dict[str, float]]]:
     """Evaluate M2+M3 rules for every tracked person.
 
     Returns (per-track overlay tags, active counts, active behavior map for
-    the event manager, per-track suspicious score 0-100). Tags look like
+    the event manager, per-track signals for SuspicionScorer). Tags look like
     ``"HEAD HAND PHONE"`` and are drawn next to the track ID; the map uses
     canonical names (``head_motion``…) with the person's pose confidence
     as the value.
@@ -407,12 +411,7 @@ def evaluate_behaviors(
             behavior = behavior_by_tag.get(tag)
             if behavior:
                 active_map.setdefault(int(track_id), {})[behavior] = confidence
-    weights = thresholds.get("suspicious_weights") or {}
-    suspicious_by_track = {
-        int(tid): suspicious_score(signals_by_track.get(int(tid), {}), weights)
-        for tid in tracker.tracks
-    }
-    return annotations, counts, active_map, suspicious_by_track
+    return annotations, counts, active_map, signals_by_track
 
 
 def _load_model(cls, weights: str, device: str, imgsz: int, **kwargs):
@@ -594,8 +593,8 @@ def main(argv: list[str] | None = None) -> int:
         onset_s=events_cfg.get("onset_s", {}),
         release_s=float(events_cfg.get("release_s", 0.5)),
         cooldown_s=float(events_cfg.get("cooldown_s", 4.0)),
-        suspicious_threshold=int(thresholds.get("suspicious_threshold", 50)),
     )
+    scorer = SuspicionScorer(thresholds)
     log_enabled = bool(events_cfg.get("log_enabled", True))
     rec_output_dir = str(recording_cfg.get("output_dir", "events"))
     save_snapshots = bool(recording_cfg.get("save_snapshots", True))
@@ -717,8 +716,11 @@ def main(argv: list[str] | None = None) -> int:
             # (src/pipeline.py); results are applied above per pose result.
 
             # Evaluate once per processed frame, after cadence samples land.
-            annotations, behavior_counts, active_map, suspicious_by_track = (
+            annotations, behavior_counts, active_map, signals_by_track = (
                 evaluate_behaviors(tracks, thresholds, beh_kpt_conf)
+            )
+            active_map, suspicious_by_track = scorer.step(
+                frame_time, active_map, signals_by_track, tracks.tracks.keys()
             )
 
             bbox_by_track = {
@@ -733,6 +735,7 @@ def main(argv: list[str] | None = None) -> int:
                 bbox_by_track=bbox_by_track,
                 suspicious_by_track=suspicious_by_track,
             )
+            scorer.annotate(event_manager.active_events.values())
 
             draw_pose(
                 frame,

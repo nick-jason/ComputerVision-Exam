@@ -3,7 +3,18 @@ export interface User {
   role: string; // "owner" | "showcase"
 }
 
+export interface Seat {
+  name: string;
+  rect: [number, number, number, number]; // x1,y1,x2,y2 as fractions of the frame
+}
+
+export interface EventMeta {
+  seat?: string;
+  reason?: string; // why a "suspicious" event fired
+}
+
 export interface Person {
+  seat?: string | null;
   track_id: number | null;
   bbox: [number, number, number, number];
   conf: number;
@@ -25,6 +36,7 @@ export interface FrameResult {
   infer_ms?: number;
   total_ms?: number;
   people?: Person[];
+  seats?: Seat[];
   phones?: PhoneBox[];
   counts?: Record<string, number>;
   suspicious_scores?: Record<string, number>;
@@ -45,6 +57,7 @@ export interface AnalysisEvent {
   confidence: number;
   duration_s: number;
   bbox: number[];
+  meta?: EventMeta;
 }
 
 export interface AnalysisSummary {
@@ -83,4 +96,5 @@ export interface EventRow {
   clip_path?: string;
   snapshot_url?: string | null;
   clip_url?: string | null;
+  meta?: EventMeta;
 }

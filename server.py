@@ -20,7 +20,17 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -31,6 +41,7 @@ from src.device import configure_torch, describe, resolve_device
 from src.logger import CSV_FIELDS, LOG_FILE_LOCK
 from src.models import FaceEngine, ObjectEngine, PoseEngine
 from src.pipeline import PipelineEngine
+from src.seats import parse_seats
 from src.web.auth import LoginLimiter, User, UserStore, make_user_store
 from src.web.events_db import PostgresEventWriter
 from src.web.jobs import (
@@ -50,6 +61,23 @@ from src.web.storage import (
 
 COOKIE_NAME = "lcv_session"
 MAX_FRAME_BYTES = 2_000_000
+MAX_CONTROL_BYTES = 16_000
+
+
+def _apply_control_message(service, text: str) -> bool:
+    """Handle a JSON text message on the live socket (currently only
+    ``{"type": "seats", "seats": [...]}``). Bad input is ignored, never fatal."""
+    if len(text) > MAX_CONTROL_BYTES:
+        return False
+    try:
+        message = json.loads(text)
+        if not isinstance(message, dict) or message.get("type") != "seats":
+            return False
+        service.set_seats(message.get("seats"))
+        return True
+    except (ValueError, AttributeError) as exc:
+        print(f"[web] ignored control message: {exc}", file=sys.stderr, flush=True)
+        return False
 
 
 def _event_row_id(row: dict) -> str:
@@ -531,7 +559,9 @@ def create_app(
                     """
                     SELECT e.id, e.behavior, e.track_id, e.confidence, e.duration_s, e.bbox,
                            e.started_at, e.ended_at, e.snapshot_path, e.clip_path,
-                           e.snapshot_storage_path, e.clip_storage_path, e.suspicious_score
+                           e.snapshot_storage_path, e.clip_storage_path, e.suspicious_score,
+                           -- NULL (not an error) until the meta column exists
+                           to_jsonb(e) -> 'meta'
                     FROM events e JOIN users u ON u.id = e.user_id
                     WHERE u.username = %s
                       AND COALESCE(e.source, 'live') <> 'upload'
@@ -562,6 +592,7 @@ def create_app(
                     "snapshot_url": _file_url(str(r[8] or "")),
                     "clip_url": _file_url(str(r[9] or "")),
                     "suspicious_score": int(r[12] or 0),
+                    "meta": dict(r[13] or {}),
                 }
             )
         return events
@@ -877,13 +908,21 @@ def create_app(
     # Plain `def`: FastAPI runs it in a worker thread, so the file write, video
     # probe and database insert do not stall the live stream's event loop.
     @app.post("/api/analysis")
-    def upload_analysis(request: Request, file: UploadFile = File(...)) -> JSONResponse:
+    def upload_analysis(
+        request: Request,
+        file: UploadFile = File(...),
+        seats: str = Form("", max_length=MAX_CONTROL_BYTES),
+    ) -> JSONResponse:
         """Upload a video for offline behavior analysis (results only: the
         temporary file is deleted after processing, nothing is kept)."""
         user = current_user(request)
         suffix = Path(file.filename or "").suffix.lower()
         if suffix not in (".mp4", ".webm", ".mov", ".mkv", ".avi"):
             raise HTTPException(status_code=415, detail="unsupported video type")
+        try:
+            seat_list = parse_seats(json.loads(seats)) if seats else []
+        except ValueError as exc:  # includes bad JSON
+            raise HTTPException(status_code=422, detail=f"invalid seats: {exc}") from None
         if state.analysis_max_queued > 0 and state.job_queue.qsize() >= state.analysis_max_queued:
             raise HTTPException(status_code=429, detail="analysis queue is full; try again later")
         # Analysis blocks the live stream's inference worker, so the public
@@ -946,6 +985,7 @@ def create_app(
             "started_at": None,
             "finished_at": None,
             "_temp_path": str(temp_path),
+            "seats": seat_list,
         }
         with state.jobs_lock:
             state.jobs[job_id] = job
@@ -1140,6 +1180,9 @@ def create_app(
                         break
                     if message.get("type") == "websocket.disconnect":
                         break
+                    if message.get("text"):
+                        _apply_control_message(service, message["text"])
+                        continue
                     data = message.get("bytes")
                     if not data or len(data) > MAX_FRAME_BYTES:
                         continue

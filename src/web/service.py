@@ -27,10 +27,12 @@ import numpy as np
 from app import _apply_pipeline_result, evaluate_behaviors
 
 from ..alerts import Alerter
+from ..behaviors.suspicious import SuspicionScorer
 from ..events import EventManager
 from ..logger import EventLogger
 from ..overlay import draw_phone_boxes, draw_pose
 from ..recorder import Recorder
+from ..seats import SeatMap, parse_seats
 from ..tracking import TrackManager
 from .storage import StorageUploadQueue, storage_key_for_local_path
 
@@ -49,9 +51,10 @@ def decode_jpeg(data: bytes) -> Optional[np.ndarray]:
     return frame
 
 
-def _serialize_person(det, tags: str) -> dict[str, Any]:
+def _serialize_person(det, tags: str, seat: Optional[str] = None) -> dict[str, Any]:
     return {
         "track_id": int(det.track_id) if det.track_id is not None else None,
+        "seat": seat,
         "bbox": [round(float(v)) for v in det.bbox[:4]],
         "conf": round(float(det.conf), 4),
         "tags": tags,
@@ -83,7 +86,6 @@ class FrameService:
         event_db_writer=None,
         storage_queue: Optional[StorageUploadQueue] = None,
         on_finished_event=None,
-        filter_by_score: bool = True,
     ) -> None:
         self.pipeline = pipeline
         # Optional callable(FinishedEvent) for every finished event, even in
@@ -111,9 +113,9 @@ class FrameService:
             onset_s=events_cfg.get("onset_s", {}),
             release_s=float(events_cfg.get("release_s", 0.5)),
             cooldown_s=float(events_cfg.get("cooldown_s", 4.0)),
-            suspicious_threshold=int((thresholds or {}).get("suspicious_threshold", 50)),
-            filter_by_score=bool(filter_by_score),
         )
+        self.scorer = SuspicionScorer(self.thresholds)
+        self.seat_map = SeatMap()  # empty until the browser sends seats
 
         recording_cfg = recording_cfg or {}
         self.save_snapshots = bool(save_snapshots)
@@ -156,6 +158,10 @@ class FrameService:
         self._first_submitted_seq = -1
         self._last_submitted_seq = -1
         self._closed = False
+
+    def set_seats(self, raw) -> None:
+        """Replace the seat zones (browser JSON). Raises ValueError when bad."""
+        self.seat_map.set_seats(parse_seats(raw))
 
     # -------------------------------------------------------------- process
 
@@ -241,8 +247,24 @@ class FrameService:
         if updated_boxes is not None:
             self._phone_boxes = updated_boxes
 
-        annotations, counts, active_map, suspicious_by_track = evaluate_behaviors(
+        annotations, counts, active_map, signals_by_track = evaluate_behaviors(
             self.tracks, self.thresholds, self.beh_kpt_conf
+        )
+        seats = self.seat_map.assign(
+            result.submitted_at,
+            {
+                int(det.track_id): (det.bbox, det.keypoints)
+                for det in result.poses
+                if det.track_id is not None
+            },
+            self._latest_shape,
+        )
+        active_map, suspicious_by_track = self.scorer.step(
+            result.submitted_at,
+            active_map,
+            signals_by_track,
+            self.tracks.tracks.keys(),
+            seats={t: self.seat_map.seat_of(t) for t in self.tracks.tracks},
         )
         bbox_by_track = {
             tid: state.latest.bbox
@@ -256,6 +278,7 @@ class FrameService:
             bbox_by_track=bbox_by_track,
             suspicious_by_track=suspicious_by_track,
         )
+        self.scorer.annotate(self.event_manager.active_events.values())
         if self._on_finished_event is not None:
             for record in finished:
                 try:
@@ -276,6 +299,7 @@ class FrameService:
             _serialize_person(
                 det,
                 annotations.get(int(det.track_id), "") if det.track_id is not None else "",
+                seats.get(int(det.track_id)) if det.track_id is not None else None,
             )
             for det in result.poses
         ]
@@ -296,6 +320,7 @@ class FrameService:
             "total_ms": round(float(result.total_ms), 1),
             "dropped": int(getattr(self.pipeline, "dropped", 0) or 0),
             "people": people,
+            "seats": self.seat_map.seats,
             "phones": phones,
             "counts": counts,
             "suspicious_scores": {

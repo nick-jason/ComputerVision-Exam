@@ -44,6 +44,8 @@ create table if not exists public.events (
 
 -- For databases created before suspicious_score existed.
 alter table public.events add column if not exists suspicious_score integer not null default 0;
+-- Seat name and suspicious reason.
+alter table public.events add column if not exists meta jsonb;
 
 create unique index if not exists events_user_started_track_behavior_idx
     on public.events (user_id, started_at, track_id, behavior);

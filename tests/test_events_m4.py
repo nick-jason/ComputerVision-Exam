@@ -76,45 +76,17 @@ class TestEventManager(unittest.TestCase):
         started, _ = mgr.update(ACTIVE, 3.5, wall_at(3.5), BBOX)
         self.assertEqual(len(started), 1)
 
-    def test_below_threshold_creates_no_event(self):
-        mgr = EventManager(
-            onset_s={"head_motion": 0.5},
-            release_s=0.5,
-            cooldown_s=1.0,
-            suspicious_threshold=50,
-        )
-        mgr.update(ACTIVE, 0.0, wall_at(0), BBOX, suspicious_by_track={1: 30})
-        started, _ = mgr.update(ACTIVE, 0.6, wall_at(0.6), BBOX, suspicious_by_track={1: 30})
-        self.assertEqual(started, [])
-        self.assertEqual(mgr.active_events, {})
-
-    def test_above_threshold_event_carries_score(self):
-        mgr = EventManager(
-            onset_s={"head_motion": 0.5},
-            release_s=0.5,
-            cooldown_s=1.0,
-            suspicious_threshold=50,
-        )
+    def test_event_keeps_the_highest_score(self):
+        mgr = self._manager()
         mgr.update(ACTIVE, 0.0, wall_at(0), BBOX, suspicious_by_track={1: 80})
         started, _ = mgr.update(ACTIVE, 0.6, wall_at(0.6), BBOX, suspicious_by_track={1: 80})
         self.assertEqual(len(started), 1)
         self.assertEqual(started[0].suspicious_score, 80)
-        mgr.update({}, 1.2, wall_at(1.2), BBOX, suspicious_by_track={1: 80})
-        _, finished = mgr.update({}, 1.8, wall_at(1.8), BBOX, suspicious_by_track={1: 80})
+        mgr.update(ACTIVE, 0.9, wall_at(0.9), BBOX, suspicious_by_track={1: 40})
+        mgr.update({}, 1.2, wall_at(1.2), BBOX)
+        _, finished = mgr.update({}, 1.8, wall_at(1.8), BBOX)
         self.assertEqual(len(finished), 1)
         self.assertEqual(finished[0].suspicious_score, 80)
-
-    def test_filter_disabled_accepts_low_score(self):
-        mgr = EventManager(
-            onset_s={"head_motion": 0.5},
-            release_s=0.5,
-            cooldown_s=1.0,
-            suspicious_threshold=50,
-            filter_by_score=False,
-        )
-        mgr.update(ACTIVE, 0.0, wall_at(0), BBOX, suspicious_by_track={1: 0})
-        started, _ = mgr.update(ACTIVE, 0.6, wall_at(0.6), BBOX, suspicious_by_track={1: 0})
-        self.assertEqual(len(started), 1)
 
     def test_flush_finishes_active_events(self):
         mgr = self._manager()

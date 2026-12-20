@@ -22,12 +22,13 @@ from .motion import body_motion, head_motion  # noqa: E402
 from .movement import hand_raise, hands_hidden, head_turn, lean, stand_up  # noqa: E402
 from .phone_use import phone_near_person, phone_use  # noqa: E402
 from .posture import sleeping, walking  # noqa: E402
-from .suspicious import suspicious_score  # noqa: E402
+from .suspicious import SuspicionScorer  # noqa: E402
 from .talking import talking  # noqa: E402
 
 __all__ = [
     "BehaviorResult",
     "InteractionResult",
+    "SuspicionScorer",
     "body_motion",
     "device_presence",
     "earbuds_near_person",
@@ -43,7 +44,6 @@ __all__ = [
     "sleeping",
     "smartwatch_near_person",
     "stand_up",
-    "suspicious_score",
     "talking",
     "walking",
 ]

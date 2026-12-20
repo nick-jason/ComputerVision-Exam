@@ -78,7 +78,8 @@ class TestAnalyzeVideoFile(unittest.TestCase):
             summary, payloads = analyze_video_file(
                 video,
                 ShiftingPipeline(),
-                thresholds={},
+                # Plain movement is only logged when it is on the record list.
+                thresholds={"suspicious_record": ["body_motion", "head_motion"]},
                 track_cfg={"window_s": 10.0, "stale_s": 2.0},
                 events_cfg={"onset_s": {"body_motion": 0.5, "head_motion": 0.5}},
                 target_fps=10.0,

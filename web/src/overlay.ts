@@ -19,6 +19,7 @@ const COLOR_RIGHT = "#ff901e";
 const COLOR_CENTER = "#50dc50";
 const COLOR_BOX = "#00c800";
 const COLOR_PHONE = "#ffdc00";
+const COLOR_SEAT = "#b48cff";
 
 function pointColor(index: number): string {
   if (RIGHT_IDX.has(index)) return COLOR_RIGHT;
@@ -48,6 +49,17 @@ function drawLabel(
   ctx.fillText(text, x + 5, labelY - 2);
 }
 
+function drawSeats(ctx: CanvasRenderingContext2D, result: FrameResult): void {
+  const { width, height } = ctx.canvas;
+  for (const seat of result.seats ?? []) {
+    const [x1, y1, x2, y2] = seat.rect;
+    ctx.strokeStyle = COLOR_SEAT;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x1 * width, y1 * height, (x2 - x1) * width, (y2 - y1) * height);
+    drawLabel(ctx, seat.name, x1 * width, y2 * height, COLOR_SEAT);
+  }
+}
+
 /** Draw one server result. The canvas must already be sized to the frame. */
 export function drawResult(ctx: CanvasRenderingContext2D, result: FrameResult): void {
   const width = ctx.canvas.width;
@@ -56,13 +68,15 @@ export function drawResult(ctx: CanvasRenderingContext2D, result: FrameResult): 
   const thickness = Math.max(1, Math.round(Math.min(width, height) / 480));
   const radius = Math.max(2, thickness + 1);
 
+  drawSeats(ctx, result);
+
   for (const person of result.people ?? []) {
     const [x1, y1, x2, y2] = person.bbox;
     ctx.strokeStyle = COLOR_BOX;
     ctx.lineWidth = thickness;
     ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
 
-    const ident = person.track_id !== null ? `#${person.track_id}` : "det";
+    const ident = person.seat ?? (person.track_id !== null ? `#${person.track_id}` : "det");
     const label = person.tags ? `${ident} ${person.conf.toFixed(2)} ${person.tags}` : `${ident} ${person.conf.toFixed(2)}`;
     drawLabel(ctx, label, x1, y1 - 6, COLOR_BOX);
 

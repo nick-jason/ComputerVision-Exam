@@ -43,6 +43,7 @@ def _event_payload(record) -> dict:
         "snapshot_path": "",
         "clip_path": "",
         "suspicious_score": int(getattr(record, "suspicious_score", 0)),
+        "meta": dict(record.meta),
     }
 
 
@@ -61,6 +62,7 @@ def analyze_video_file(
     should_cancel: Optional[Callable[[], bool]] = None,
     output_path: Optional[str | Path] = None,
     max_duration_s: float = 0.0,
+    seats: Optional[list] = None,
 ) -> tuple[dict, list[dict]]:
     """Analyze one video file. Returns (summary, event_payloads)."""
     global _OUTPUT_CODEC
@@ -91,10 +93,9 @@ def analyze_video_file(
         track_cfg=track_cfg,
         events_cfg=events_cfg,
         on_finished_event=collect,
-        # Offline analysis reports every event; the suspicious threshold
-        # only gates the live event log.
-        filter_by_score=False,
     )
+    if seats:
+        service.set_seats(seats)  # frame-fraction boxes drawn on this video
 
     start_wall = datetime.now()
     processed = 0
@@ -189,8 +190,9 @@ def analyze_video_file(
                             keypoints=np.array(person["keypoints"], dtype=np.float32),
                         )
                         people.append(det)
-                        if det.track_id is not None and person.get("tags"):
-                            annotations[int(det.track_id)] = str(person["tags"])
+                        label = " ".join(v for v in (person.get("seat"), person.get("tags")) if v)
+                        if det.track_id is not None and label:
+                            annotations[int(det.track_id)] = label
                     draw_pose(annotated, people, kpt_conf=draw_conf, annotations=annotations)
                     draw_phone_boxes(
                         annotated,

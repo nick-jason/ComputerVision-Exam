@@ -1,4 +1,4 @@
-import type { AnalysisJob, EventRow, User } from "./types";
+import type { AnalysisJob, EventRow, Seat, User } from "./types";
 
 // Same-origin by default (Vite proxy in dev, FastAPI static serving in prod).
 // Set VITE_API_BASE_URL / VITE_WS_URL when hosting the frontend separately
@@ -100,6 +100,7 @@ export async function deleteEvent(id: string): Promise<void> {
 export function uploadAnalysis(
   file: File,
   onProgress?: (percent: number) => void,
+  seats: Seat[] = [],
 ): Promise<AnalysisJob> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -125,6 +126,7 @@ export function uploadAnalysis(
     xhr.onerror = () => reject(new Error("Upload failed — connection error"));
     const form = new FormData();
     form.append("file", file);
+    if (seats.length > 0) form.append("seats", JSON.stringify(seats));
     xhr.send(form);
   });
 }

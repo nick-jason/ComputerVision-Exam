@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { streamUrl } from "../api";
 import { behaviorLabel } from "../lib/behaviors";
+import { loadSeats, saveSeats, seatsMessage, seatsValid } from "../lib/seats";
 import { clearCanvas, drawResult } from "../overlay";
-import type { FrameResult, User } from "../types";
+import type { FrameResult, Seat, User } from "../types";
 
 const CAPTURE_WIDTH = 640;
 const CAPTURE_INTERVAL_MS = 100; // ~10 fps uploads; server inference is the bottleneck
@@ -33,6 +34,23 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
   closedRef.current = onSessionClosed;
   const userRef = useRef(user);
   userRef.current = user;
+  const [seats, setSeats] = useState<Seat[]>(loadSeats);
+  const seatsRef = useRef(seats);
+  seatsRef.current = seats;
+
+  function sendSeats(): void {
+    const ws = wsRef.current;
+    if (ws?.readyState === WebSocket.OPEN && seatsValid(seatsRef.current)) {
+      ws.send(seatsMessage(seatsRef.current));
+    }
+  }
+
+  // Half-typed (empty or duplicate) names are neither saved nor sent.
+  useEffect(() => {
+    if (!seatsValid(seats)) return;
+    saveSeats(seats);
+    sendSeats();
+  }, [seats]);
 
   useEffect(() => {
     return () => {
@@ -162,7 +180,8 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
       if (data.alerts && data.alerts.length > 0) {
         beep();
         for (const alert of data.alerts) {
-          addLog(`${behaviorLabel(alert.behavior)} · #${alert.track_id}`);
+          const seat = data.people?.find((p) => p.track_id === alert.track_id)?.seat;
+          addLog(`${behaviorLabel(alert.behavior)} · ${seat ?? `#${alert.track_id}`}`);
         }
       }
     }
@@ -199,6 +218,7 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
       setCameraOn(true);
       addLog("Analysis started");
       setStatus("Connected — loading models on the server…");
+      sendSeats(); // the server holds them until the models are ready
       window.clearInterval(timerRef.current);
       timerRef.current = window.setInterval(captureFrame, CAPTURE_INTERVAL_MS);
     };
@@ -261,6 +281,8 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
     beepOn,
     cameraOn,
     alertLog,
+    seats,
+    setSeats,
     videoRef,
     canvasRef,
     handleMirrorChange,

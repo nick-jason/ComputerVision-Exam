@@ -196,6 +196,17 @@ class TestEventsApi(unittest.TestCase):
             client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
             self.assertEqual(client.post("/api/analysis", files=files).status_code, 413)
 
+    def test_bad_seats_upload_is_refused(self):
+        with TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            resp = client.post(
+                "/api/analysis",
+                files={"file": ("clip.mp4", b"x", "video/mp4")},
+                data={"seats": '[{"name": "", "rect": [0, 0, 1, 1]}]'},
+            )
+            self.assertEqual(resp.status_code, 422)
+            self.assertIn("invalid seats", resp.json()["detail"])
+
     def test_showcase_holds_one_analysis_job(self):
         self.app.state.lcv.jobs["x"] = {"username": "showcase", "status": "processing"}
         with TestClient(self.app) as client:
@@ -528,6 +539,7 @@ class _RestoreCursor:
                     datetime.datetime(2026, 12, 9, 11, 0, 0, tzinfo=datetime.timezone.utc),
                     datetime.datetime(2026, 12, 9, 11, 0, 2, tzinfo=datetime.timezone.utc),
                     85,
+                    {"seat": "A"},
                 )
             ]
         return []

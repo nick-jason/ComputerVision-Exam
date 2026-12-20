@@ -66,20 +66,36 @@ snapshot and clip and are logged as one row, for example `hand_to_body+phone_use
 A clip is at most 15 seconds, pre-roll included (`recording.max_clip_s`); the log
 row keeps the full start and end times.
 
-Each person also gets a **suspicious score (0–100)** from sustained signals only:
-phone use, sleeping, interaction with another person, excessive lean/head-turn,
-and (with a custom detector model) earbuds at the ear or a smartwatch at the
-wrist. Ordinary movement adds nothing. Only events at or above
-`thresholds.suspicious_threshold` (default 50; weights under
-`thresholds.suspicious_weights`) are created and logged, and the score is stored
-on each log row. Phone use or sleeping reaches 50 alone; head or body motion,
-talking, walking, standing up and raising a hand are logged only while the same
-person's score is already 50 or more.
+Each person also gets a **suspicious score (0–100)** that builds up and fades.
+While a signal is active it adds points every second, and the total halves in
+about 10 seconds once the signals stop:
+
+| Signal | Points per second | Held alone, reaches 50 after about |
+|---|---|---|
+| Phone use, earbuds | 30 | 2 s |
+| Interaction, sleeping | 10 | 6 s |
+| Head turn / lean (one shared bucket) | 8 | 8 s |
+| Smartwatch | 4 | 27 s |
+
+Ordinary movement adds nothing. A `suspicious` event starts when the score
+reaches `thresholds.suspicious_threshold` (50) and ends when it fades to
+`suspicious_off` (30); its row carries the reasons. Only phone use, earbuds,
+sleeping and `suspicious` episodes are logged and recorded
+(`thresholds.suspicious_record`); the other rules only tag the overlay. Rates and
+fade speed are `suspicious_weights` and `suspicious_tau_s`.
+
+### Seats (web app)
+
+Click **Edit seats** on the Live page (or pick a video on Video Analysis), drag
+one box per seat and name it. A person whose shoulders stay in a box for 1.5 s is
+labeled with that name, and loses it after 3 s outside. Their score follows the
+seat if the tracker gives them a new number. Seats are saved in your
+browser. Redraw them if you move the camera or flip **Mirror view**.
 
 Set `events.log_enabled: false` (desktop) to run pure live analysis with alerts
 and no recording or log at all. In the web app, the showcase account already runs
 live-only: it gets the browser beep, but never sends Telegram or Discord
-webhooks. Offline video analysis still reports every event, regardless of score.
+webhooks. Offline video analysis logs the same events as live.
 
 ---
 
