@@ -8,6 +8,7 @@ import { ConfirmDialog, Modal } from "./components/Modal";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { Icon } from "./components/Icon";
 import { ConfidenceMeter } from "./components/ConfidenceMeter";
+import { StateView } from "./components/StateView";
 import { HeaderFilter } from "./components/HeaderFilter";
 import { TooltipLayer } from "./components/TooltipLayer";
 import { TimeFilter } from "./components/TimeFilter";
@@ -130,6 +131,10 @@ export default function App() {
   const [eventsMsg, setEventsMsg] = useState<string | null>(null);
   const [page, setPage] = useState<Page>(pageFromHash);
   const [allEvents, setAllEvents] = useState<EventRow[]>([]);
+  // Event Log fetch: "loading" until the first answer, "error" only if it never
+  // loaded. A failed background refresh keeps "ready" and sets logError.
+  const [logStatus, setLogStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [logError, setLogError] = useState<string | null>(null);
   const [behaviorFilter, setBehaviorFilter] = useState("all");
   const [timeFilter, setTimeFilter] = useState<TimeFilterValue>(TIME_FILTER_ALL);
   const [timeSort, setTimeSort] = useState<TimeSort>("newest");
@@ -241,7 +246,7 @@ export default function App() {
     if (user?.role !== "owner") return;
     const timer = window.setInterval(() => {
       void loadEvents(true);
-      if (page === "logs") void loadAllEvents(true);
+      if (page === "logs") void loadAllEvents();
     }, 3000);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -249,7 +254,7 @@ export default function App() {
 
   useEffect(() => {
     if (user?.role === "owner" && page === "logs") {
-      void loadAllEvents(true);
+      void loadAllEvents();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, page]);
@@ -279,15 +284,26 @@ export default function App() {
     }
   }
 
-  async function loadAllEvents(silent = false): Promise<void> {
+  async function loadAllEvents(): Promise<void> {
     try {
       setAllEvents(await fetchEvents(500));
-      if (!silent) setEventsMsg(null);
+      setLogStatus("ready");
+      setLogError(null);
     } catch (err) {
-      if (!silent) {
-        setEventsMsg(err instanceof Error ? err.message : "Could not load events");
-      }
+      setLogError(err instanceof Error ? err.message : "Could not load events");
+      setLogStatus((prev) => (prev === "ready" ? "ready" : "error"));
     }
+  }
+
+  function retryLoadLog(): void {
+    if (logStatus === "error") setLogStatus("loading");
+    void loadAllEvents();
+  }
+
+  function clearLogFilters(): void {
+    setBehaviorFilter("all");
+    setTimeFilter(TIME_FILTER_ALL);
+    setLogPage(1);
   }
 
   async function doDeleteSelected(ids: string[]): Promise<void> {
@@ -370,6 +386,10 @@ export default function App() {
     reset();
     await logout();
     setUser(null);
+    // Next login starts from the loading state, not the previous user's log.
+    setAllEvents([]);
+    setLogStatus("loading");
+    setLogError(null);
   }
 
   // NOTE: hooks must run unconditionally before the early returns below --
@@ -415,11 +435,12 @@ export default function App() {
   );
   const pageSelectableIds = visibleEvents.map((e) => e.id).filter(Boolean) as string[];
   const pageSelectedCount = pageSelectableIds.filter((id) => selectedIds.has(id)).length;
+  const logFiltersActive = behaviorFilter !== "all" || timeFilter.preset !== "all";
 
   if (!authChecked) {
     return (
       <div className="page loading-state">
-        <p>Loading…</p>
+        <StateView kind="loading" title="Loading…" size="sm" />
       </div>
     );
   }
@@ -777,7 +798,13 @@ export default function App() {
               </div>
               {eventsMsg && <p className="error">{eventsMsg}</p>}
               {events.length === 0 ? (
-                <p className="roster-empty">No events yet. Start analysis and trigger a behavior (e.g. phone use for a few seconds).</p>
+                <StateView
+                  kind="empty"
+                  size="sm"
+                  icon="bell"
+                  title="No events yet"
+                  description="Start analysis and trigger a behavior, for example phone use for a few seconds."
+                />
               ) : (
                 <ul className="roster-list">
                   {shown.map((row, index) => {
@@ -857,7 +884,13 @@ export default function App() {
                 </button>
               </div>
               {alertLog.length === 0 ? (
-                <p className="muted">No alerts yet this session. Start analysis and trigger a behavior.</p>
+                <StateView
+                  kind="empty"
+                  size="sm"
+                  icon="bell"
+                  title="No alerts this session"
+                  description="Alerts appear here while analysis is running and a behavior is detected."
+                />
               ) : (
                 <ul className="events-list" aria-live="polite">
                   {alertLog.map((entry, index) => (
@@ -902,9 +935,44 @@ export default function App() {
               {bulkDeleting ? "Deleting…" : selectedIds.size > 0 ? `Delete selected (${selectedIds.size})` : "Delete selected"}
             </button>
           </div>
+          {/* Delete failures (single / bulk). */}
           {eventsMsg && <p className="error">{eventsMsg}</p>}
-          {allEvents.length === 0 ? (
-            <p className="muted">No saved events yet. Start analysis on the Live page and trigger a behavior.</p>
+          {logStatus === "ready" && logError && (
+            <p className="state-stale" role="status">
+              <Icon name="info" size={16} />
+              Couldn't refresh the log. Showing the last loaded events.
+              <button type="button" className="link-btn" onClick={retryLoadLog}>
+                Try again
+              </button>
+            </p>
+          )}
+          {logStatus === "loading" ? (
+            <StateView kind="loading" title="Loading events…" />
+          ) : logStatus === "error" ? (
+            <StateView
+              kind="error"
+              title="Couldn't load the event log"
+              description={logError ?? "Check that the server is running, then try again."}
+              action={
+                <button type="button" className="secondary-btn" onClick={retryLoadLog}>
+                  <Icon name="refresh" size={16} />
+                  Try again
+                </button>
+              }
+            />
+          ) : allEvents.length === 0 ? (
+            <StateView
+              kind="empty"
+              icon="bell"
+              title="No saved events yet"
+              description="Events are saved here once a behavior is detected. Start analysis on the Live page and trigger one, for example phone use for a few seconds."
+              action={
+                <button type="button" className="secondary-btn" onClick={() => (window.location.hash = "#/live")}>
+                  Go to Live
+                  <Icon name="arrowRight" size={16} />
+                </button>
+              }
+            />
           ) : (
             <>
               <div className="log-table-wrap">
@@ -969,7 +1037,20 @@ export default function App() {
                     {filteredEvents.length === 0 && (
                       <tr>
                         <td colSpan={8} className="log-empty">
-                          No events match these filters.
+                          <StateView
+                            kind="no-results"
+                            size="sm"
+                            title="No events match these filters"
+                            description="Try a different behavior or time range."
+                            action={
+                              logFiltersActive && (
+                                <button type="button" className="secondary-btn" onClick={clearLogFilters}>
+                                  <Icon name="eraser" size={16} />
+                                  Clear filters
+                                </button>
+                              )
+                            }
+                          />
                         </td>
                       </tr>
                     )}

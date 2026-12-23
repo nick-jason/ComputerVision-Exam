@@ -3,6 +3,7 @@ import { cancelAnalysis, fetchAnalysisJobs, uploadAnalysis } from "../api";
 import { ConfirmDialog } from "../components/Modal";
 import { StatusBadge, active, when } from "../components/JobDetail";
 import { Icon } from "../components/Icon";
+import { StateView } from "../components/StateView";
 import type { AnalysisJob } from "../types";
 
 export default function Analysis() {
@@ -12,17 +13,23 @@ export default function Analysis() {
   const [error, setError] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<AnalysisJob | null>(null);
+  // Job list fetch: "loading" until the first answer; "error" only if it never loaded.
+  const [listStatus, setListStatus] = useState<"loading" | "ready" | "error">("loading");
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     const tick = () => {
       fetchAnalysisJobs()
-        .then(setJobs)
-        .catch(() => undefined);
+        .then((j) => {
+          setJobs(j);
+          setListStatus("ready");
+        })
+        .catch(() => setListStatus((prev) => (prev === "ready" ? "ready" : "error")));
     };
     tick();
     const timer = window.setInterval(tick, 2000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [reloadKey]);
 
   async function handleUpload(file: File | undefined): Promise<void> {
     if (!file || uploading) return;
@@ -105,8 +112,37 @@ export default function Analysis() {
       </div>
 
       <h3 className="jobs-title">Your analysis jobs</h3>
-      {jobs.length === 0 ? (
-        <p className="muted">No analysis jobs yet. Upload a video above to analyze it.</p>
+      {listStatus === "loading" ? (
+        <StateView kind="loading" title="Loading your analysis jobs…" />
+      ) : listStatus === "error" && jobs.length === 0 ? (
+        <StateView
+          kind="error"
+          title="Couldn't load your analysis jobs"
+          description="Check that the server is running, then try again."
+          action={
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => {
+                setListStatus("loading");
+                setReloadKey((k) => k + 1);
+              }}
+            >
+              <Icon name="refresh" size={16} />
+              Try again
+            </button>
+          }
+        />
+      ) : jobs.length === 0 ? (
+        // The dropzone above is the call to action, so this stays a quiet note.
+        <StateView
+          kind="empty"
+          size="sm"
+          bare
+          icon="film"
+          title="No analysis jobs yet"
+          description="Videos you upload above will show up here with their progress and results."
+        />
       ) : (
         <ul className="events-list">
           {jobs.map((job) => (

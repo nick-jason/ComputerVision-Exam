@@ -3,6 +3,7 @@ import { Timeline } from "./Timeline";
 import { analysisVideoUrl } from "../api";
 import { behaviorLabel } from "../lib/behaviors";
 import type { AnalysisJob } from "../types";
+import { StateView } from "./StateView";
 
 export const STATUS_LABEL: Record<string, string> = {
   queued: "Queued",
@@ -77,9 +78,15 @@ export function JobDetail({
         <video className="job-video" src={analysisVideoUrl(job.id)} controls preload="metadata" />
       )}
       {job.status === "done" && !job.output_storage_path && (
-        <p className="muted small">No annotated output video is available for this job.</p>
+        <StateView
+          kind="empty"
+          size="sm"
+          icon="film"
+          title="No annotated video"
+          description="This job finished, but no annotated output video was saved for it."
+        />
       )}
-      {job.error && <p className="error">{job.error}</p>}
+      {job.error && <StateView kind="error" size="sm" title="Analysis failed" description={job.error} />}
       {job.summary && (
         <div className="summary-chips">
           {Object.entries(job.summary.by_behavior).map(([behavior, agg]) => (
@@ -88,7 +95,13 @@ export function JobDetail({
             </span>
           ))}
           {Object.keys(job.summary.by_behavior).length === 0 && (
-            <span className="muted">No behaviors detected in this recording.</span>
+            <StateView
+              kind="empty"
+              size="sm"
+              icon="check"
+              title="No behaviors detected"
+              description="The recording was analyzed and nothing was flagged."
+            />
           )}
         </div>
       )}

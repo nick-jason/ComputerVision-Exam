@@ -7,6 +7,7 @@ import {
 } from "../api";
 import { ConfirmDialog } from "../components/Modal";
 import { Icon } from "../components/Icon";
+import { StateView } from "../components/StateView";
 import { JobDetail, STATUS_LABEL, StatusBadge, active, when } from "../components/JobDetail";
 import type { AnalysisJob } from "../types";
 
@@ -19,6 +20,9 @@ function jobIdFromHash(): string | null {
 export default function Results() {
   const [jobs, setJobs] = useState<AnalysisJob[]>([]);
   const [loaded, setLoaded] = useState(false);
+  // True when the very first list load failed (nothing to show yet).
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
   const [selected, setSelected] = useState<AnalysisJob | null>(null);
@@ -38,8 +42,9 @@ export default function Results() {
         .then((j) => {
           setJobs(j);
           setLoaded(true);
+          setLoadFailed(false);
         })
-        .catch(() => setError("Could not load analyses"));
+        .catch(() => setLoadFailed(true));
       if (selectedId && selectedActive) {
         fetchAnalysisJob(selectedId)
           .then(setSelected)
@@ -49,7 +54,7 @@ export default function Results() {
     tick();
     const timer = window.setInterval(tick, 3000);
     return () => window.clearInterval(timer);
-  }, [selectedId, selectedActive]);
+  }, [selectedId, selectedActive, reloadKey]);
 
   // Open the job named in the hash (#/results/<id>, linked from Analysis > View).
   useEffect(() => {
@@ -149,23 +154,36 @@ export default function Results() {
     }
   }
 
+  // Nothing to search or filter yet: hide the toolbar and header link, and let
+  // the empty state carry the single call to action.
+  const hasJobs = jobs.length > 0;
+
   return (
     <section className="events-panel logs-page">
       <div className="events-head">
         <div>
           <h2>Analysis Results</h2>
           <span className="log-subtitle">
-            {jobs.length} jobs · {counts.done ?? 0} done
-            {counts.failed ? ` · ${counts.failed} failed` : ""}
-            {counts.cancelled ? ` · ${counts.cancelled} cancelled` : ""}
+            {hasJobs ? (
+              <>
+                {jobs.length} {jobs.length === 1 ? "job" : "jobs"} · {counts.done ?? 0} done
+                {counts.failed ? ` · ${counts.failed} failed` : ""}
+                {counts.cancelled ? ` · ${counts.cancelled} cancelled` : ""}
+              </>
+            ) : (
+              "Annotated videos and detected behaviors from your uploaded recordings"
+            )}
           </span>
         </div>
-        <a className="link-btn" href="#/analysis">
-          New analysis →
-        </a>
+        {hasJobs && (
+          <a className="link-btn" href="#/analysis">
+            New analysis →
+          </a>
+        )}
       </div>
       {error && <p className="error">{error}</p>}
 
+      {hasJobs && (
       <div className="log-toolbar">
         <label>
           Search by filename
@@ -187,15 +205,73 @@ export default function Results() {
           </select>
         </label>
       </div>
+      )}
 
-      {!loaded ? (
-        <p className="muted">Loading…</p>
-      ) : visible.length === 0 ? (
-        <p className="muted">
-          {jobs.length === 0
-            ? "No analysis jobs yet. Start on the Video Analysis page."
-            : "No jobs match the current filters."}
+      {loaded && loadFailed && (
+        <p className="state-stale" role="status">
+          <Icon name="info" size={16} />
+          Couldn't refresh the list. Showing the last loaded results.
         </p>
+      )}
+
+      {!loaded && loadFailed ? (
+        <StateView
+          kind="error"
+          title="Couldn't load analysis results"
+          description="Check that the server is running, then try again."
+          action={
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => {
+                setLoadFailed(false);
+                setReloadKey((k) => k + 1);
+              }}
+            >
+              <Icon name="refresh" size={16} />
+              Try again
+            </button>
+          }
+        />
+      ) : !loaded ? (
+        <StateView kind="loading" title="Loading analysis results…" />
+      ) : jobs.length === 0 ? (
+        <StateView
+          kind="empty"
+          bare
+          icon="film"
+          title="No analysis results yet"
+          description="Results appear here after you upload a recording on the Video Analysis page and it finishes processing."
+          action={
+            <button type="button" className="secondary-btn" onClick={() => (window.location.hash = "#/analysis")}>
+              <Icon name="upload" size={16} />
+              Analyze a video
+            </button>
+          }
+        />
+      ) : visible.length === 0 ? (
+        <StateView
+          kind="no-results"
+          title="No results match your filters"
+          description={
+            search.trim()
+              ? <>Nothing matches “{search.trim()}”{status !== "all" ? ` with status ${STATUS_LABEL[status] ?? status}` : ""}.</>
+              : "Try a different status or search term."
+          }
+          action={
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => {
+                setSearch("");
+                setStatus("all");
+              }}
+            >
+              <Icon name="eraser" size={16} />
+              Clear filters
+            </button>
+          }
+        />
       ) : (
         <>
           <div className={selectedIds.length > 0 ? "bulk-bar active" : "bulk-bar"} aria-live="polite">

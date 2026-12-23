@@ -2152,3 +2152,81 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
 .conf-mid .conf-fill { background: #f79009; }
 .conf-low .conf-fill { background: var(--danger); }
 .conf-value { font-family: var(--mono); font-size: 0.82rem; font-weight: 600; color: var(--text); min-width: 3ch; }
+
+/* ============================================================
+   State views — loading / empty / no results / error.
+   <StateView size="lg"> is a dashed card for a page's main list;
+   size="sm" is a compact row for side panels and job details.
+   ============================================================ */
+.state-view {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  width: 100%; padding: 40px 24px; text-align: center;
+  background: var(--surface); border: 1.5px dashed var(--border); border-radius: var(--radius);
+  color: var(--muted);
+  animation: state-in 220ms ease-out;
+}
+.state-view.state-lg { min-height: 240px; }
+.state-icon {
+  display: grid; place-items: center; flex: none;
+  width: 52px; height: 52px; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent-soft) 45%, transparent);
+}
+.state-text { display: flex; flex-direction: column; gap: 4px; max-width: 46ch; }
+.state-view .state-title { margin: 0; color: var(--text); font-size: 1rem; font-weight: 650; line-height: 1.35; }
+.state-view .state-desc { margin: 0; font-size: 0.9rem; line-height: 1.55; word-break: break-word; }
+.state-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 4px; }
+
+/* Kinds */
+.state-loading { border-style: solid; }
+.state-loading .state-icon { background: transparent; box-shadow: none; }
+.state-no-results .state-icon { background: var(--surface-2); color: var(--muted); box-shadow: 0 0 0 6px color-mix(in srgb, var(--surface-2) 50%, transparent); }
+.state-error { border-style: solid; border-color: color-mix(in srgb, var(--danger) 45%, transparent); background: var(--danger-soft); }
+.state-error .state-icon { background: var(--surface); color: var(--danger-text); box-shadow: none; }
+.state-error .state-desc { color: var(--danger-text); }
+
+/* Compact: icon left, text right — for side panels, table rows, job details. */
+.state-view.state-sm {
+  flex-direction: row; align-items: center; justify-content: flex-start; gap: 12px;
+  padding: 14px 16px; text-align: left; border-width: 1px;
+}
+.state-sm .state-icon { width: 36px; height: 36px; box-shadow: none; }
+.state-sm .state-title { font-size: 0.9rem; }
+.state-sm .state-desc { font-size: 0.84rem; line-height: 1.45; }
+.state-sm .state-actions { margin: 0 0 0 auto; }
+.state-sm .state-actions .secondary-btn { min-height: 34px; padding: 6px 12px; font-size: 0.85rem; }
+@media (max-width: 560px) {
+  .state-view.state-sm { flex-wrap: wrap; }
+  .state-sm .state-actions { margin-left: 48px; }
+}
+
+/* Spinner */
+.state-spinner {
+  width: 26px; height: 26px; border-radius: 50%;
+  border: 3px solid var(--border); border-top-color: var(--accent);
+  animation: state-spin 0.8s linear infinite;
+}
+.state-sm .state-spinner { width: 20px; height: 20px; border-width: 2.5px; }
+@keyframes state-spin { to { transform: rotate(360deg); } }
+@keyframes state-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .state-view { animation: none; }
+  .state-spinner { animation-duration: 2.4s; }
+}
+
+/* Where states sit inside existing containers */
+.loading-state .state-view { width: auto; border: none; background: none; }
+.log-table td.log-empty { padding: 20px 16px; text-align: left; }
+.log-table td.log-empty .state-view { border: none; background: none; padding: 8px 0; justify-content: center; }
+.log-table td.log-empty .state-actions { margin-left: 16px; }
+.summary-chips .state-view { flex-basis: 100%; }
+.result-detail .state-view.state-sm, .job-detail .state-view.state-sm { margin: 12px 0; }
+
+/* "Couldn't refresh — showing last loaded data" banner */
+.state-stale {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  margin: 0 0 12px; padding: 8px 12px; border-radius: 8px;
+  background: var(--danger-soft); color: var(--danger-text); font-size: 0.86rem;
+}
+.state-stale .link-btn { min-height: 0; padding: 0; margin-left: auto; color: inherit; text-decoration: underline; }
+.state-view.state-bare { border: none; background: var(--surface-2); }
