@@ -39,7 +39,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -118,6 +118,97 @@ def _ffmpeg_video_encoder() -> Optional[str]:
     elif "libopenh264" in output:
         _FFMPEG_ENCODER = "libopenh264"
     return _FFMPEG_ENCODER
+
+
+# Browser-playable clip cache. Transcoding used to run on *every* view and
+# streamed through a pipe without HTTP Range support, so the UI had to download
+# the whole clip before it could show (and seek) it. Now: H.264 sources are
+# served as-is, others are transcoded once into this cache and served as plain
+# files (Range-capable, so playback starts immediately and seeking works).
+_CLIP_CACHE_DIR = Path(tempfile.gettempdir()) / "cv-exam-clip-cache"
+_CLIP_CACHE_MAX_BYTES = 1024 * 1024 * 1024  # prune oldest beyond ~1 GB
+_BROWSER_CODECS = {"h264", "vp8", "vp9", "av1"}
+_CODEC_CACHE: dict[str, Optional[str]] = {}
+_CLIP_LOCKS: dict[str, threading.Lock] = {}
+_CLIP_LOCKS_GUARD = threading.Lock()
+
+
+def _video_codec(source: str, cache_key: str) -> Optional[str]:
+    """First video stream's codec name via ffprobe (cached per key), else None."""
+    if cache_key in _CODEC_CACHE:
+        return _CODEC_CACHE[cache_key]
+    codec: Optional[str] = None
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe:
+        try:
+            proc = subprocess.run(
+                [ffprobe, "-v", "error", "-select_streams", "v:0",
+                 "-show_entries", "stream=codec_name", "-of", "csv=p=0", source],
+                capture_output=True, text=True, timeout=15,
+            )
+            lines = (proc.stdout or "").strip().splitlines()
+            codec = lines[0].strip().rstrip(",") or None if lines else None
+        except Exception:
+            codec = None
+    if codec is not None:
+        _CODEC_CACHE[cache_key] = codec
+    return codec
+
+
+def _prune_clip_cache() -> None:
+    try:
+        files = sorted(
+            (p for p in _CLIP_CACHE_DIR.glob("*.mp4") if p.is_file()),
+            key=lambda p: p.stat().st_mtime,
+        )
+        total = sum(p.stat().st_size for p in files)
+        for p in files:
+            if total <= _CLIP_CACHE_MAX_BYTES:
+                break
+            total -= p.stat().st_size
+            p.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _cached_browser_clip(source: str, cache_key: str) -> Optional[Path]:
+    """Path to an H.264 MP4 (faststart) for `source`, transcoding once and caching.
+
+    Returns None when ffmpeg is unavailable or the transcode fails."""
+    encoder = _ffmpeg_video_encoder()
+    ffmpeg = shutil.which("ffmpeg")
+    if not encoder or not ffmpeg:
+        return None
+    digest = hashlib.sha1(cache_key.encode("utf-8")).hexdigest()
+    target = _CLIP_CACHE_DIR / f"{digest}.mp4"
+    with _CLIP_LOCKS_GUARD:
+        lock = _CLIP_LOCKS.setdefault(digest, threading.Lock())
+    with lock:  # concurrent requests for the same clip share one transcode
+        if target.is_file() and target.stat().st_size > 0:
+            try:
+                os.utime(target)  # LRU-ish for pruning
+            except OSError:
+                pass
+            return target
+        _CLIP_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        partial = target.with_suffix(f".{uuid.uuid4().hex}.part")
+        try:
+            proc = subprocess.run(
+                [ffmpeg, "-v", "error", "-y", "-i", source,
+                 "-an", "-c:v", encoder, "-preset", "veryfast", "-crf", "23",
+                 "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                 "-f", "mp4", str(partial)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300,
+            )
+            if proc.returncode != 0 or not partial.is_file() or partial.stat().st_size == 0:
+                return None
+            os.replace(partial, target)
+        except Exception:
+            return None
+        finally:
+            partial.unlink(missing_ok=True)
+    _prune_clip_cache()
+    return target
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -1148,40 +1239,12 @@ def create_app(
         if not signed:
             raise HTTPException(status_code=404, detail="video object not found in storage")
         if request.query_params.get("stream") == "1":
-            encoder = _ffmpeg_video_encoder()
-            ffmpeg = shutil.which("ffmpeg")
-            if encoder and ffmpeg:
-                command = [
-                    ffmpeg, "-v", "error", "-i", signed,
-                    "-an", "-c:v", encoder, "-preset", "veryfast", "-crf", "23",
-                    "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-                    "-f", "mp4", "-",
-                ]
-                proc = subprocess.Popen(
-                    command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-                )
-                if proc.stdout is not None:
-
-                    def generate():
-                        try:
-                            while True:
-                                chunk = proc.stdout.read(64 * 1024)
-                                if not chunk:
-                                    break
-                                yield chunk
-                        finally:
-                            if proc.poll() is None:
-                                proc.terminate()
-                            try:
-                                proc.stdout.close()
-                            except Exception:
-                                pass
-
-                    return StreamingResponse(
-                        generate(),
-                        media_type="video/mp4",
-                        headers={"Content-Disposition": f'inline; filename="{Path(storage_path).name}"'},
-                    )
+            key = f"storage:{storage_path}"
+            if _video_codec(signed, key) not in _BROWSER_CODECS:
+                cached = _cached_browser_clip(signed, key)
+                if cached is not None:
+                    return FileResponse(cached, media_type="video/mp4", filename=Path(storage_path).name,
+                                        content_disposition_type="inline")
         return RedirectResponse(signed, status_code=307)
 
     @app.get("/api/files/{file_path:path}")
@@ -1198,54 +1261,23 @@ def create_app(
             target.suffix.lower() == ".mp4" and request.query_params.get("stream") == "1"
         )
 
-        def transcode_response(source: str, filename: str):
-            """Stream a transcoded H.264 MP4 from a path/URL, or None."""
-            encoder = _ffmpeg_video_encoder()
-            ffmpeg = shutil.which("ffmpeg")
-            if not encoder or not ffmpeg:
-                return None
-            command = [
-                ffmpeg, "-v", "error", "-i", source,
-                "-an", "-c:v", encoder, "-preset", "veryfast", "-crf", "23",
-                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-                "-f", "mp4", "-",
-            ]
-            proc = subprocess.Popen(
-                command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
-            )
-            if proc.stdout is None:
-                return None
-
-            def generate():
-                try:
-                    while True:
-                        chunk = proc.stdout.read(64 * 1024)
-                        if not chunk:
-                            break
-                        yield chunk
-                finally:
-                    if proc.poll() is None:
-                        proc.terminate()
-
-            return StreamingResponse(
-                generate(),
-                media_type="video/mp4",
-                headers={"Content-Disposition": f'inline; filename="{filename}"'},
-            )
-
         if target.is_file():
-            # Browser playback: ?stream=1 transcodes (older mp4v clips) to
-            # H.264 MP4 on the fly via ffmpeg when available; otherwise the
-            # original file is served as-is (new clips are recorded H.264-first).
+            # Browser playback (?stream=1): H.264 clips (new recordings) are
+            # served as-is; older mp4v clips are transcoded once and cached.
+            # Both go out as plain files, so the browser gets Range support.
             if want_stream:
-                streamed = transcode_response(str(target), target.name)
-                if streamed is not None:
-                    return streamed
+                stat = target.stat()
+                key = f"local:{target}:{stat.st_mtime_ns}:{stat.st_size}"
+                if _video_codec(str(target), key) not in _BROWSER_CODECS:
+                    cached = _cached_browser_clip(str(target), key)
+                    if cached is not None:
+                        return FileResponse(cached, media_type="video/mp4", filename=target.name,
+                                            content_disposition_type="inline")
             return FileResponse(target)
 
         # Storage-only mode: the local staging file was deleted after upload,
-        # so serve the cloud copy (signed redirect, transcoding from the
-        # signed URL when streaming was requested).
+        # so serve the cloud copy (signed redirect, or a cached transcode of
+        # it when streaming was requested and the codec isn't browser-safe).
         if state.supabase_url and state.service_role_key:
             storage_key = f"{state.owner_output_dir.name}/{Path(file_path).as_posix()}"
             signed = SupabaseStorageUploader(
@@ -1253,9 +1285,12 @@ def create_app(
             ).signed_url(storage_key)
             if signed:
                 if want_stream:
-                    streamed = transcode_response(signed, target.name)
-                    if streamed is not None:
-                        return streamed
+                    key = f"storage:{storage_key}"
+                    if _video_codec(signed, key) not in _BROWSER_CODECS:
+                        cached = _cached_browser_clip(signed, key)
+                        if cached is not None:
+                            return FileResponse(cached, media_type="video/mp4", filename=target.name,
+                                                content_disposition_type="inline")
                 return RedirectResponse(signed, status_code=307)
         raise HTTPException(status_code=404, detail="file not found")
 

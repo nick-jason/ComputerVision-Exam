@@ -146,6 +146,12 @@ class TestEventsApi(unittest.TestCase):
             self.assertEqual(resp.status_code, 200)
             self.assertTrue(resp.headers["content-type"].startswith("video/mp4"))
             self.assertGreater(len(resp.content), 0)
+            # Seekable: the browser can fetch just a byte range.
+            ranged = client.get(
+                "/api/files/clips/test.mp4?stream=1", headers={"Range": "bytes=0-99"}
+            )
+            self.assertEqual(ranged.status_code, 206)
+            self.assertEqual(len(ranged.content), 100)
 
     def test_owner_can_delete_single_event(self):
         with TestClient(self.app) as client:

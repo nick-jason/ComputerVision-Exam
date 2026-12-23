@@ -618,22 +618,22 @@ export default function App() {
       <aside className="sidebar" id="app-sidebar">
         <nav className="sidebar-nav" aria-label="Pages">
           <span className="nav-group-label">Live</span>
-          <a href="#/live" className={view === "live" ? "nav-btn active" : "nav-btn"} aria-current={view === "live" ? "page" : undefined} aria-label="Live" title="Live">
+          <a href="#/live" className={view === "live" ? "nav-btn active" : "nav-btn"} aria-current={view === "live" ? "page" : undefined} aria-label="Live" data-tooltip="Live" data-tooltip-placement="right" data-tooltip-when-hidden=".nav-label">
             <span className="nav-icon"><NavIcon kind="live" /></span>
             <span className="nav-label">Live</span>
           </a>
           {isOwner && (
-            <a href="#/logs" className={view === "logs" ? "nav-btn active" : "nav-btn"} aria-current={view === "logs" ? "page" : undefined} aria-label="Event Log" title="Event Log">
+            <a href="#/logs" className={view === "logs" ? "nav-btn active" : "nav-btn"} aria-current={view === "logs" ? "page" : undefined} aria-label="Event Log" data-tooltip="Event Log" data-tooltip-placement="right" data-tooltip-when-hidden=".nav-label">
               <span className="nav-icon"><NavIcon kind="logs" /></span>
               <span className="nav-label">Event Log</span>
             </a>
           )}
           <span className="nav-group-label">Video Analysis</span>
-          <a href="#/analysis" className={view === "analysis" ? "nav-btn active" : "nav-btn"} aria-current={view === "analysis" ? "page" : undefined} aria-label="Video Analysis" title="Video Analysis">
+          <a href="#/analysis" className={view === "analysis" ? "nav-btn active" : "nav-btn"} aria-current={view === "analysis" ? "page" : undefined} aria-label="Video Analysis" data-tooltip="Video Analysis" data-tooltip-placement="right" data-tooltip-when-hidden=".nav-label">
             <span className="nav-icon"><NavIcon kind="analysis" /></span>
             <span className="nav-label">Video Analysis</span>
           </a>
-          <a href="#/results" className={view === "results" ? "nav-btn active" : "nav-btn"} aria-current={view === "results" ? "page" : undefined} aria-label="Analysis Results" title="Analysis Results">
+          <a href="#/results" className={view === "results" ? "nav-btn active" : "nav-btn"} aria-current={view === "results" ? "page" : undefined} aria-label="Analysis Results" data-tooltip="Analysis Results" data-tooltip-placement="right" data-tooltip-when-hidden=".nav-label">
             <span className="nav-icon"><NavIcon kind="results" /></span>
             <span className="nav-label">Analysis Results</span>
           </a>
@@ -1016,14 +1016,20 @@ export default function App() {
                             <button
                               type="button"
                               className="thumb-btn"
-                              title="View snapshot"
+                              data-tooltip="View snapshot"
+                              aria-label="View snapshot"
                               onClick={() => openSnapshot(row)}
                             >
                               <img src={fileUrl(row.snapshot_url)} alt="snapshot" />
                             </button>
                           )}
                           {fileUrl(row.clip_url) && (
-                            <button type="button" className="link-btn tone tone-violet" onClick={() => openClip(row)}>
+                            <button
+                              type="button"
+                              className="link-btn tone tone-violet"
+                              data-tooltip="Play clip"
+                              onClick={() => openClip(row)}
+                            >
                               <Icon name="film" size={16} />
                               Clip
                             </button>
