@@ -131,6 +131,22 @@ export function uploadAnalysis(
   });
 }
 
+/** Seat boxes (fractions of the frame) found in one still image. */
+export async function detectSeats(image: Blob): Promise<Seat["rect"][]> {
+  const form = new FormData();
+  form.append("file", image, "frame.jpg");
+  const response = await fetch(`${API_BASE}/api/seats/detect`, {
+    method: "POST",
+    credentials: "include",
+    body: form,
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Seat detection failed (${response.status})`));
+  }
+  const body = (await response.json()) as { rects: Seat["rect"][] };
+  return body.rects;
+}
+
 export async function fetchAnalysisJobs(): Promise<AnalysisJob[]> {
   const response = await fetch(`${API_BASE}/api/analysis`, { credentials: "include" });
   if (!response.ok) {

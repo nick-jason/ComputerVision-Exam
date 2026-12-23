@@ -49,6 +49,48 @@ def parse_seats(raw: Any) -> list[dict]:
     return seats
 
 
+def _offset(rect, x: float, y: float) -> float:
+    """Distance from a box centre, in box sizes (so big and small boxes compare fairly)."""
+    x1, y1, x2, y2 = rect
+    return max(abs(x - (x1 + x2) / 2) / (x2 - x1), abs(y - (y1 + y2) / 2) / (y2 - y1))
+
+
+def seat_rects(detections, width: int, height: int) -> list[list[float]]:
+    """Seat boxes (fractions 0-1) from people and chairs found in one frame.
+
+    Every person is a seat; a chair is a seat only when people cover less
+    than 30% of it (an empty seat). At most MAX_SEATS, most confident first."""
+    if width <= 0 or height <= 0:
+        return []
+    people = [d for d in detections if d.label == "person"]
+    chairs = [d for d in detections if d.label == "chair"]
+
+    def covered(chair) -> float:
+        cx1, cy1, cx2, cy2 = (float(v) for v in chair.bbox[:4])
+        area = max((cx2 - cx1) * (cy2 - cy1), 1e-6)
+        best = 0.0
+        for p in people:
+            px1, py1, px2, py2 = (float(v) for v in p.bbox[:4])
+            w = min(cx2, px2) - max(cx1, px1)
+            h = min(cy2, py2) - max(cy1, py1)
+            if w > 0 and h > 0:
+                best = max(best, w * h / area)
+        return best
+
+    picked = people + [c for c in chairs if covered(c) < 0.3]
+    picked.sort(key=lambda d: -float(d.conf))
+    rects: list[list[float]] = []
+    for d in picked:
+        x1, y1, x2, y2 = (float(v) for v in d.bbox[:4])
+        rect = [
+            round(min(max(v / size, 0.0), 1.0), 4)
+            for v, size in ((x1, width), (y1, height), (x2, width), (y2, height))
+        ]
+        if rect[2] - rect[0] >= 0.01 and rect[3] - rect[1] >= 0.01:  # parse_seats minimum
+            rects.append(rect)
+    return rects[:MAX_SEATS]
+
+
 def anchor(bbox: np.ndarray, keypoints: np.ndarray, kpt_conf: float = 0.3) -> np.ndarray:
     """Where a person "is": shoulder midpoint, else the bbox centre."""
     left = point(keypoints, LEFT_SHOULDER, kpt_conf)
@@ -138,14 +180,12 @@ class SeatMap:
                         out[tid] = b.seat
                         continue
 
-                here = next(
-                    (
-                        s["name"]
-                        for s in self.seats
-                        if s["name"] not in taken and self._inside(s["name"], x, y, 0.0)
-                    ),
-                    None,
-                )
+                # Detected boxes overlap between rows: take the closest centre.
+                free = [
+                    s for s in self.seats
+                    if s["name"] not in taken and self._inside(s["name"], x, y, 0.0)
+                ]
+                here = min(free, key=lambda s: _offset(s["rect"], x, y))["name"] if free else None
                 if here != b.candidate:
                     b.candidate, b.candidate_since = here, now
                 elif here and now - b.candidate_since >= self.bind_s:

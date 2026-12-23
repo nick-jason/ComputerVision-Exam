@@ -279,11 +279,18 @@ class ObjectEngine:
             verbose=False,
         )
 
-    def infer(self, frame: np.ndarray) -> List[DetectionBox]:
+    def class_ids(self, *names: str) -> list[int]:
+        """This model's class IDs for these label names (unknown names skipped)."""
+        model_names = getattr(self.model, "names", {}) or {}
+        return sorted(int(cid) for cid, name in model_names.items() if str(name) in names)
+
+    def infer(
+        self, frame: np.ndarray, classes: Optional[list[int]] = None, conf: Optional[float] = None
+    ) -> List[DetectionBox]:
         results = self.model.predict(
             source=frame,
-            classes=self.classes or None,
-            conf=self.conf,
+            classes=classes if classes is not None else (self.classes or None),
+            conf=self.conf if conf is None else float(conf),
             iou=self.iou,
             imgsz=self.imgsz,
             device=self.device,

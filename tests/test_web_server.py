@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient  # noqa: E402
 
 from server import create_app  # noqa: E402
-from src.models import PoseDetection  # noqa: E402
+from src.models import DetectionBox, PoseDetection  # noqa: E402
 from src.pipeline import PipelineResult  # noqa: E402
 from src.web.auth import UserStore  # noqa: E402
 
@@ -53,6 +53,15 @@ class FakeAnalysisPipeline:
             detect_ms=0.0,
             faces={},
         )
+
+    def detect_seats(self, frame):
+        return [DetectionBox(np.array([0, 0, 32, 32], dtype=np.float32), 0.9, "person", 0)]
+
+
+def _jpeg() -> bytes:
+    import cv2
+
+    return cv2.imencode(".jpg", np.zeros((64, 64, 3), dtype=np.uint8))[1].tobytes()
 
 
 class TestEventsApi(unittest.TestCase):
@@ -195,6 +204,27 @@ class TestEventsApi(unittest.TestCase):
             self.assertEqual(client.post("/api/analysis", files=files).status_code, 401)
             client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
             self.assertEqual(client.post("/api/analysis", files=files).status_code, 413)
+
+    def test_detect_seats(self):
+        image = {"file": ("frame.jpg", _jpeg(), "image/jpeg")}
+        with TestClient(self.app) as client:
+            self.assertEqual(client.post("/api/seats/detect", files=image).status_code, 401)
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            resp = client.post("/api/seats/detect", files=image)
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(resp.json(), {"rects": [[0.0, 0.0, 0.5, 0.5]]})
+            bad = {"file": ("frame.jpg", b"not an image", "image/jpeg")}
+            self.assertEqual(client.post("/api/seats/detect", files=bad).status_code, 422)
+            big = {"file": ("frame.jpg", b"0" * 3_100_000, "image/jpeg")}
+            self.assertEqual(client.post("/api/seats/detect", files=big).status_code, 413)
+
+            def broken(frame):
+                raise RuntimeError("the object detector is not loaded")
+
+            self.app.state.lcv.analysis_pipeline.detect_seats = broken
+            resp = client.post("/api/seats/detect", files=image)
+            self.assertEqual(resp.status_code, 503)
+            self.assertIn("by hand", resp.json()["detail"])
 
     def test_bad_seats_upload_is_refused(self):
         with TestClient(self.app) as client:

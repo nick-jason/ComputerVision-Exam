@@ -12,7 +12,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.seats import SeatMap, parse_seats  # noqa: E402
+from src.models import DetectionBox  # noqa: E402
+from src.seats import SeatMap, parse_seats, seat_rects  # noqa: E402
 
 FRAME = (1000, 1000)
 SEATS = [
@@ -57,6 +58,30 @@ class TestParseSeats(unittest.TestCase):
                 parse_seats(bad)
 
 
+def box(label, x1, y1, x2, y2, conf=0.9):
+    return DetectionBox(np.array([x1, y1, x2, y2], dtype=np.float32), conf, label, 0)
+
+
+class TestSeatRects(unittest.TestCase):
+    def test_people_and_empty_chairs_only(self):
+        rects = seat_rects(
+            [
+                box("person", 100, 100, 300, 400),
+                box("chair", 120, 250, 280, 450),  # under the person: occupied
+                box("chair", 600, 300, 800, 500, conf=0.5),  # empty
+            ],
+            1000,
+            1000,
+        )
+        self.assertEqual(rects, [[0.1, 0.1, 0.3, 0.4], [0.6, 0.3, 0.8, 0.5]])
+
+    def test_caps_at_max_seats_and_clamps(self):
+        many = [box("person", i * 10, -50, i * 10 + 30, 2000, conf=i / 100) for i in range(50)]
+        rects = seat_rects(many, 1000, 1000)
+        self.assertEqual(len(rects), 40)
+        self.assertEqual(rects[0], [0.49, 0.0, 0.52, 1.0])  # most confident first
+
+
 class TestSeatMap(unittest.TestCase):
     def setUp(self):
         self.seats = SeatMap()
@@ -92,6 +117,17 @@ class TestSeatMap(unittest.TestCase):
         run(self.seats, 2.0, lambda t: {1: person(250)})
         self.seats.set_seats(SEATS[1:])
         self.assertIsNone(self.seats.seat_of(1))
+
+    def test_overlapping_boxes_bind_to_the_closest(self):
+        # A front-row box reaching up over the back row's seat.
+        self.seats.set_seats(
+            [
+                {"name": "Front", "rect": [0.0, 0.3, 0.5, 1.0]},
+                {"name": "Back", "rect": [0.1, 0.35, 0.4, 0.55]},
+            ]
+        )
+        out = run(self.seats, 2.0, lambda t: {1: person(250, 450)})
+        self.assertEqual(out[1], "Back")
 
     def test_no_seats(self):
         self.seats.set_seats([])

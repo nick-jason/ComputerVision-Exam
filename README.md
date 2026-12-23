@@ -92,6 +92,15 @@ labeled with that name, and loses it after 3 s outside. Their score follows the
 seat if the tracker gives them a new number. Seats are saved in your
 browser. Redraw them if you move the camera or flip **Mirror view**.
 
+On Video Analysis you can let the server find the seats: pick a frame with the
+slider and click **Detect seats**. Every person and every visible empty chair
+gets a box, numbered `Seat 1` from the front row to the back, left to right.
+Set **Front row is at the** bottom or top of the picture to match the camera.
+Check the boxes, fix them (draw a missing one, delete wrong ones, rename), then
+click **Seats are correct, analyze video**. Chairs hidden behind desks are often
+missed, and a detector model trained only on phones/earbuds/watches cannot
+find seats; draw them by hand then.
+
 Set `events.log_enabled: false` (desktop) to run pure live analysis with alerts
 and no recording or log at all. In the web app, the showcase account already runs
 live-only: it gets the browser beep, but never sends Telegram or Discord

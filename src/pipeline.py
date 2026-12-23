@@ -155,6 +155,20 @@ class PipelineEngine:
             ears=ears,
         )
 
+    def detect_seats(self, frame: np.ndarray) -> List[DetectionBox]:
+        """People and chairs in one still frame, for automatic seat boxes.
+
+        Uses the object detector (larger input than pose, no tracker state).
+        Raises RuntimeError when there is no detector that knows ``person``."""
+        with self._process_lock:
+            engine = self.object_engine
+            if engine is None:
+                raise RuntimeError("the object detector is not loaded")
+            classes = engine.class_ids("person", "chair")
+            if not engine.class_ids("person"):
+                raise RuntimeError("the object detector model has no 'person' class")
+            return engine.infer(frame, classes=classes, conf=0.25)
+
     # ------------------------------------------------------------------- worker
 
     @property

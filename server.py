@@ -41,7 +41,7 @@ from src.device import configure_torch, describe, resolve_device
 from src.logger import CSV_FIELDS, LOG_FILE_LOCK
 from src.models import FaceEngine, ObjectEngine, PoseEngine
 from src.pipeline import PipelineEngine
-from src.seats import parse_seats
+from src.seats import parse_seats, seat_rects
 from src.web.auth import LoginLimiter, User, UserStore, make_user_store
 from src.web.events_db import PostgresEventWriter
 from src.web.jobs import (
@@ -436,7 +436,8 @@ def create_app(
     # so these responses still carry CORS headers.
     @app.middleware("http")
     async def guard_upload(request: Request, call_next):
-        if request.method == "POST" and request.url.path == "/api/analysis":
+        limits = {"/api/analysis": state.analysis_max_bytes, "/api/seats/detect": MAX_FRAME_BYTES}
+        if request.method == "POST" and request.url.path in limits:
             token = request.cookies.get(COOKIE_NAME, "")
             if await asyncio.to_thread(auth.user_for_token, token) is None:
                 return JSONResponse({"detail": "not logged in"}, status_code=401)
@@ -444,7 +445,7 @@ def create_app(
             if not length.isdigit():
                 return JSONResponse({"detail": "content length required"}, status_code=411)
             # 1 MB of slack for the multipart wrapping around the file.
-            if int(length) > state.analysis_max_bytes + 1_000_000:
+            if int(length) > limits[request.url.path] + 1_000_000:
                 return JSONResponse({"detail": "file too large"}, status_code=413)
         return await call_next(request)
 
@@ -996,6 +997,29 @@ def create_app(
         _ensure_analysis_worker(state, lambda: get_pipeline(state))
         state.job_queue.put(job_id)
         return JSONResponse(_public_job(job), status_code=202)
+
+    @app.post("/api/seats/detect")
+    def detect_seats(request: Request, file: UploadFile = File(...)) -> dict:
+        """Find seat boxes (people + empty chairs) in one JPEG frame. Nothing is stored."""
+        current_user(request)
+        try:
+            data = file.file.read(MAX_FRAME_BYTES + 1)
+        finally:
+            file.file.close()
+        if len(data) > MAX_FRAME_BYTES:
+            raise HTTPException(status_code=413, detail="image too large")
+        frame = decode_jpeg(data)
+        if frame is None:
+            raise HTTPException(status_code=422, detail="could not read the image")
+        try:
+            pipeline = state.analysis_pipeline or get_pipeline(state)
+            found = pipeline.detect_seats(frame)
+        except RuntimeError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Seat detection is unavailable ({exc}). Draw the seats by hand.",
+            ) from None
+        return {"rects": seat_rects(found, int(frame.shape[1]), int(frame.shape[0]))}
 
     @app.get("/api/analysis")
     def list_analysis_jobs(request: Request) -> dict:
