@@ -86,6 +86,17 @@ class TestFrameService(unittest.TestCase):
         self.assertFalse(payload["recording"])
         self.assertEqual(payload["phones"], [])
 
+    def test_payload_carries_live_suspicious_scores(self):
+        service = FrameService(
+            FakePipeline(),
+            thresholds={"suspicious_threshold": 70},
+            record_enabled=False,
+        )
+        payload = service.process(self.frame, seq=1, now_perf=100.0)
+        # One tracked person, no suspicious signal yet in this frame.
+        self.assertEqual(payload["suspicious_scores"], {"7": 0})
+        self.assertEqual(payload["suspicious_threshold"], 70)
+
     def test_async_submit_poll_apply_latest_wins(self):
         service = FrameService(FakeAsyncPipeline(), thresholds={}, record_enabled=False)
         service.submit(self.frame, now_perf=100.0)

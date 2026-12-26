@@ -1,5 +1,4 @@
-# Web-server extras (on top of requirements.txt). Install in the venv with:
-#   python -m pip install -r requirements-web.txt
+# python -m pip install -r requirements-web.txt
 fastapi>=0.115
 uvicorn[standard]>=0.30
 psycopg[binary]>=3.2

@@ -88,6 +88,20 @@ class TestSleeping(unittest.TestCase):
         ]
         self.assertFalse(sleeping(build_state(samples)).active)
 
+    def _state_with_ear(self, ear):
+        manager = TrackManager(window_s=10.0, stale_s=10.0)
+        for i in range(13):
+            t = i * 0.5
+            manager.update([make_detection(overrides=HEAD_DOWN_OVERRIDES)], now=t)
+            manager.add_face(1, t, mar=0.0, ear=ear)
+        return manager.get(1)
+
+    def test_head_down_open_eyes_is_not_sleeping(self):
+        self.assertFalse(sleeping(self._state_with_ear(0.30)).active)
+
+    def test_head_down_closed_eyes_is_sleeping(self):
+        self.assertTrue(sleeping(self._state_with_ear(0.10)).active)
+
     def test_posture_must_be_sustained(self):
         samples = []
         for i in range(13):

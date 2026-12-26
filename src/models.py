@@ -14,7 +14,7 @@ from typing import List, Optional
 
 import numpy as np
 
-from .geometry import mouth_aspect_ratio
+from .geometry import eye_aspect_ratio, mouth_aspect_ratio
 
 # COCO-17 keypoint order produced by yolo26n-pose.
 KEYPOINT_NAMES = (
@@ -75,6 +75,7 @@ class FaceDetection:
     mar: float
     landmarks: np.ndarray
     confidence: Optional[float] = None
+    ear: Optional[float] = None
 
 
 def _resolve_quantize(quantize, half: bool, device: str):
@@ -235,6 +236,7 @@ class ObjectEngine:
         conf: float = 0.25,
         iou: float = 0.7,
         classes: tuple[int, ...] = (67,),
+        labels: tuple[str, ...] | None = None,
         verbose: bool = False,
         half: bool = False,
         quantize: int | str | None = None,
@@ -248,6 +250,19 @@ class ObjectEngine:
         self.conf = float(conf)
         self.iou = float(iou)
         self.classes = [int(c) for c in classes]
+        self.labels = tuple(labels or ())
+        if self.labels:
+            # Resolve requested label names against this model's own class
+            # names, so a custom-trained model (cell phone / earbuds /
+            # smartwatch) works without hardcoding COCO ids. Labels the
+            # model does not know are ignored (old COCO weights keep
+            # detecting only "cell phone").
+            names = getattr(self.model, "names", {}) or {}
+            resolved = sorted(
+                int(cid) for cid, name in names.items() if str(name) in self.labels
+            )
+            if resolved:
+                self.classes = resolved
         self.verbose = verbose
         self.quantize = _resolve_quantize(quantize, half, device)
         if Path(weights).suffix.lower() in (".onnx", ".engine", ".trt"):
@@ -264,11 +279,18 @@ class ObjectEngine:
             verbose=False,
         )
 
-    def infer(self, frame: np.ndarray) -> List[DetectionBox]:
+    def class_ids(self, *names: str) -> list[int]:
+        """This model's class IDs for these label names (unknown names skipped)."""
+        model_names = getattr(self.model, "names", {}) or {}
+        return sorted(int(cid) for cid, name in model_names.items() if str(name) in names)
+
+    def infer(
+        self, frame: np.ndarray, classes: Optional[list[int]] = None, conf: Optional[float] = None
+    ) -> List[DetectionBox]:
         results = self.model.predict(
             source=frame,
-            classes=self.classes or None,
-            conf=self.conf,
+            classes=classes if classes is not None else (self.classes or None),
+            conf=self.conf if conf is None else float(conf),
             iou=self.iou,
             imgsz=self.imgsz,
             device=self.device,
@@ -332,7 +354,7 @@ class FaceEngine:
             pass
 
     def detect_crop(self, bgr_crop: np.ndarray) -> Optional[FaceDetection]:
-        """Detect the first face in a BGR crop; returns landmarks + MAR."""
+        """Detect the first face in a BGR crop; returns landmarks + MAR/EAR."""
         if bgr_crop is None or bgr_crop.size == 0:
             return None
 
@@ -363,7 +385,13 @@ class FaceEngine:
         except Exception:
             confidence = None
 
-        return FaceDetection(mar=float(mar), landmarks=landmarks, confidence=confidence)
+        ear = eye_aspect_ratio(landmarks)
+        return FaceDetection(
+            mar=float(mar),
+            landmarks=landmarks,
+            confidence=confidence,
+            ear=float(ear) if ear is not None else None,
+        )
 
     def close(self) -> None:
         try:

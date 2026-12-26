@@ -1,4 +1,5 @@
 import { behaviorLabel } from "../lib/behaviors";
+import { who } from "../lib/seats";
 import type { AnalysisEvent } from "../types";
 
 export function Timeline({ events }: { events: AnalysisEvent[]; totalS?: number }) {
@@ -9,7 +10,7 @@ export function Timeline({ events }: { events: AnalysisEvent[]; totalS?: number 
           <tr>
             <th>Time</th>
             <th>Behavior</th>
-            <th>Track</th>
+            <th>Person</th>
             <th>Duration</th>
           </tr>
         </thead>
@@ -20,7 +21,7 @@ export function Timeline({ events }: { events: AnalysisEvent[]; totalS?: number 
               <td>
                 <span className="behavior-badge">{behaviorLabel(e.behavior)}</span>
               </td>
-              <td>#{e.track_id}</td>
+              <td>{who(e)}</td>
               <td>{e.duration_s.toFixed(1)} s</td>
             </tr>
           ))}

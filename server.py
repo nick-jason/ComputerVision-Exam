@@ -20,7 +20,17 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -31,6 +41,7 @@ from src.device import configure_torch, describe, resolve_device
 from src.logger import CSV_FIELDS, LOG_FILE_LOCK
 from src.models import FaceEngine, ObjectEngine, PoseEngine
 from src.pipeline import PipelineEngine
+from src.seats import parse_seats, seat_rects
 from src.web.auth import LoginLimiter, User, UserStore, make_user_store
 from src.web.events_db import PostgresEventWriter
 from src.web.jobs import (
@@ -50,6 +61,23 @@ from src.web.storage import (
 
 COOKIE_NAME = "lcv_session"
 MAX_FRAME_BYTES = 2_000_000
+MAX_CONTROL_BYTES = 16_000
+
+
+def _apply_control_message(service, text: str) -> bool:
+    """Handle a JSON text message on the live socket (currently only
+    ``{"type": "seats", "seats": [...]}``). Bad input is ignored, never fatal."""
+    if len(text) > MAX_CONTROL_BYTES:
+        return False
+    try:
+        message = json.loads(text)
+        if not isinstance(message, dict) or message.get("type") != "seats":
+            return False
+        service.set_seats(message.get("seats"))
+        return True
+    except (ValueError, AttributeError) as exc:
+        print(f"[web] ignored control message: {exc}", file=sys.stderr, flush=True)
+        return False
 
 
 def _event_row_id(row: dict) -> str:
@@ -402,6 +430,25 @@ def create_app(
 
     app = FastAPI(title="LiveComputerVision Web")
     app.state.lcv = state
+
+    # FastAPI reads the whole multipart body before the handler runs, so refuse
+    # strangers and oversized uploads from the headers alone. Added before CORS
+    # so these responses still carry CORS headers.
+    @app.middleware("http")
+    async def guard_upload(request: Request, call_next):
+        limits = {"/api/analysis": state.analysis_max_bytes, "/api/seats/detect": MAX_FRAME_BYTES}
+        if request.method == "POST" and request.url.path in limits:
+            token = request.cookies.get(COOKIE_NAME, "")
+            if await asyncio.to_thread(auth.user_for_token, token) is None:
+                return JSONResponse({"detail": "not logged in"}, status_code=401)
+            length = request.headers.get("content-length", "")
+            if not length.isdigit():
+                return JSONResponse({"detail": "content length required"}, status_code=411)
+            # 1 MB of slack for the multipart wrapping around the file.
+            if int(length) > limits[request.url.path] + 1_000_000:
+                return JSONResponse({"detail": "file too large"}, status_code=413)
+        return await call_next(request)
+
     if cors_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -513,7 +560,9 @@ def create_app(
                     """
                     SELECT e.id, e.behavior, e.track_id, e.confidence, e.duration_s, e.bbox,
                            e.started_at, e.ended_at, e.snapshot_path, e.clip_path,
-                           e.snapshot_storage_path, e.clip_storage_path
+                           e.snapshot_storage_path, e.clip_storage_path, e.suspicious_score,
+                           -- NULL (not an error) until the meta column exists
+                           to_jsonb(e) -> 'meta'
                     FROM events e JOIN users u ON u.id = e.user_id
                     WHERE u.username = %s
                       AND COALESCE(e.source, 'live') <> 'upload'
@@ -543,6 +592,8 @@ def create_app(
                     "clip_storage_path": str(r[11] or ""),
                     "snapshot_url": _file_url(str(r[8] or "")),
                     "clip_url": _file_url(str(r[9] or "")),
+                    "suspicious_score": int(r[12] or 0),
+                    "meta": dict(r[13] or {}),
                 }
             )
         return events
@@ -701,9 +752,12 @@ def create_app(
                     )
             csv_path = owner_dir / "events.csv"
             if csv_path.is_file():
+                columns: list[str] = []
                 try:
                     with open(csv_path, newline="", encoding="utf-8") as handle:
-                        csv_rows = list(csv.DictReader(handle))
+                        reader = csv.DictReader(handle)
+                        csv_rows = list(reader)
+                        columns = list(reader.fieldnames or [])
                 except Exception:
                     csv_rows = []
                 for idx, csv_row in enumerate(csv_rows):
@@ -716,7 +770,8 @@ def create_app(
                         del csv_rows[idx]
                         try:
                             with open(csv_path, "w", newline="", encoding="utf-8") as handle:
-                                writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS)
+                                # Keep this file's own columns (older logs differ).
+                                writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore")
                                 writer.writeheader()
                                 writer.writerows(csv_rows)
                         except Exception as exc:
@@ -801,6 +856,49 @@ def create_app(
                 )
             deleted = True
 
+        # Simultaneous alerts share snapshots/clips: keep whatever another row
+        # still points to.
+        kept_paths: list[str] = []
+        kept_keys: set[str] = set()
+        jsonl_path = owner_dir / "events.jsonl"
+        if jsonl_path.is_file():
+            for line in jsonl_path.read_text(encoding="utf-8").splitlines():
+                try:
+                    row = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(row, dict):
+                    kept_paths += [row.get("snapshot_path", ""), row.get("clip_path", "")]
+        if state.database_url:
+            try:
+                import psycopg
+
+                with closing(psycopg.connect(state.database_url)) as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT snapshot_path, clip_path, "
+                            "snapshot_storage_path, clip_storage_path "
+                            "FROM events e JOIN users u ON u.id = e.user_id "
+                            "WHERE u.username = %s "
+                            "AND COALESCE(e.source, 'live') <> 'upload'",
+                            (user.username,),
+                        )
+                        for snap, clip, snap_key, clip_key in cur.fetchall():
+                            kept_paths += [snap, clip]
+                            kept_keys.update(str(k) for k in (snap_key, clip_key) if k)
+            except Exception as exc:
+                # Cannot tell what is shared: an orphan file beats a lost one.
+                print(f"[web] shared-media check failed, keeping files: {exc}", file=sys.stderr, flush=True)
+                local_targets.clear()
+                storage_keys.clear()
+        kept_targets: list[Path] = []
+        for raw in kept_paths:
+            if raw:
+                _collect_local_target(raw, owner_dir, kept_targets)
+                kept_keys.add(storage_key_for_local_path(str(raw), owner_dir.name or "owner"))
+        local_targets = [t for t in local_targets if t not in kept_targets]
+        storage_keys = [k for k in storage_keys if k not in kept_keys]
+
         deleted_files = _delete_local(local_targets, owner_dir)
         if storage_keys and state.supabase_url and state.service_role_key:
             SupabaseStorageUploader(
@@ -811,15 +909,33 @@ def create_app(
     # Plain `def`: FastAPI runs it in a worker thread, so the file write, video
     # probe and database insert do not stall the live stream's event loop.
     @app.post("/api/analysis")
-    def upload_analysis(request: Request, file: UploadFile = File(...)) -> JSONResponse:
+    def upload_analysis(
+        request: Request,
+        file: UploadFile = File(...),
+        seats: str = Form("", max_length=MAX_CONTROL_BYTES),
+    ) -> JSONResponse:
         """Upload a video for offline behavior analysis (results only: the
         temporary file is deleted after processing, nothing is kept)."""
         user = current_user(request)
         suffix = Path(file.filename or "").suffix.lower()
         if suffix not in (".mp4", ".webm", ".mov", ".mkv", ".avi"):
             raise HTTPException(status_code=415, detail="unsupported video type")
+        try:
+            seat_list = parse_seats(json.loads(seats)) if seats else []
+        except ValueError as exc:  # includes bad JSON
+            raise HTTPException(status_code=422, detail=f"invalid seats: {exc}") from None
         if state.analysis_max_queued > 0 and state.job_queue.qsize() >= state.analysis_max_queued:
             raise HTTPException(status_code=429, detail="analysis queue is full; try again later")
+        # Analysis blocks the live stream's inference worker, so the public
+        # account may hold only one job at a time.
+        if user.role != "owner":
+            with state.jobs_lock:
+                busy = any(
+                    j["username"] == user.username and j["status"] in ("queued", "processing")
+                    for j in state.jobs.values()
+                )
+            if busy:
+                raise HTTPException(status_code=429, detail="one analysis at a time for this account")
         job_id = str(uuid.uuid4())
         temp_dir = Path(tempfile.gettempdir()) / "lcv-analysis"
         temp_dir.mkdir(parents=True, exist_ok=True)
@@ -870,6 +986,7 @@ def create_app(
             "started_at": None,
             "finished_at": None,
             "_temp_path": str(temp_path),
+            "seats": seat_list,
         }
         with state.jobs_lock:
             state.jobs[job_id] = job
@@ -880,6 +997,29 @@ def create_app(
         _ensure_analysis_worker(state, lambda: get_pipeline(state))
         state.job_queue.put(job_id)
         return JSONResponse(_public_job(job), status_code=202)
+
+    @app.post("/api/seats/detect")
+    def detect_seats(request: Request, file: UploadFile = File(...)) -> dict:
+        """Find seat boxes (people + empty chairs) in one JPEG frame. Nothing is stored."""
+        current_user(request)
+        try:
+            data = file.file.read(MAX_FRAME_BYTES + 1)
+        finally:
+            file.file.close()
+        if len(data) > MAX_FRAME_BYTES:
+            raise HTTPException(status_code=413, detail="image too large")
+        frame = decode_jpeg(data)
+        if frame is None:
+            raise HTTPException(status_code=422, detail="could not read the image")
+        try:
+            pipeline = state.analysis_pipeline or get_pipeline(state)
+            found = pipeline.detect_seats(frame)
+        except RuntimeError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Seat detection is unavailable ({exc}). Draw the seats by hand.",
+            ) from None
+        return {"rects": seat_rects(found, int(frame.shape[1]), int(frame.shape[0]))}
 
     @app.get("/api/analysis")
     def list_analysis_jobs(request: Request) -> dict:
@@ -1057,9 +1197,16 @@ def create_app(
             async def receive_loop() -> None:
                 nonlocal expired
                 while True:
-                    message = await websocket.receive()
+                    try:
+                        message = await asyncio.wait_for(websocket.receive(), timeout=15.0)
+                    except asyncio.TimeoutError:
+                        # No frames for a while (tab lost / stale socket): free the session.
+                        break
                     if message.get("type") == "websocket.disconnect":
                         break
+                    if message.get("text"):
+                        _apply_control_message(service, message["text"])
+                        continue
                     data = message.get("bytes")
                     if not data or len(data) > MAX_FRAME_BYTES:
                         continue
@@ -1079,6 +1226,11 @@ def create_app(
             last_seq = -1
             try:
                 while not receiver.done():
+                    if getattr(getattr(service, "pipeline", None), "error", None) is not None:
+                        # The worker died: without this the view just freezes.
+                        # The next session restarts it (get_pipeline).
+                        await websocket.send_json({"type": "error", "error": "inference_failed"})
+                        break
                     result = service.poll_result(last_seq)
                     if result is not None:
                         last_seq = int(result.seq)
@@ -1124,6 +1276,26 @@ def create_app(
     return app
 
 
+_LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+_DEV_OWNER_PASSWORD = "owner-dev-password-change-me"
+_DEV_SHOWCASE_PASSWORD = "showcase-dev-password"
+
+
+def _default_password_account(auth: UserStore, host: str) -> str:
+    """Name of an account still on a published password while serving beyond
+    this machine, else "". Checks the stored hash, not just the env vars."""
+    if host in _LOOPBACK_HOSTS:
+        return ""
+    for env, fallback, password in (
+        ("LCV_OWNER_USERNAME", "owner", _DEV_OWNER_PASSWORD),
+        ("LCV_SHOWCASE_USERNAME", "showcase", _DEV_SHOWCASE_PASSWORD),
+    ):
+        name = os.environ.get(env, fallback).strip() or fallback
+        if auth.verify_login(name, password) is not None:
+            return name
+    return ""
+
+
 def _seed_users(auth: UserStore) -> None:
     try:
         from dotenv import load_dotenv
@@ -1134,7 +1306,7 @@ def _seed_users(auth: UserStore) -> None:
     owner_name = os.environ.get("LCV_OWNER_USERNAME", "owner").strip() or "owner"
     owner_pw = os.environ.get("LCV_OWNER_PASSWORD", "")
     if not owner_pw:
-        owner_pw = "owner-dev-password-change-me"
+        owner_pw = _DEV_OWNER_PASSWORD
         print(
             "[web] WARNING: LCV_OWNER_PASSWORD not set; using a dev default password. "
             "Set real passwords in .env before exposing the server.",
@@ -1144,7 +1316,7 @@ def _seed_users(auth: UserStore) -> None:
     showcase_name = os.environ.get("LCV_SHOWCASE_USERNAME", "showcase").strip() or "showcase"
     showcase_pw = os.environ.get("LCV_SHOWCASE_PASSWORD", "")
     if not showcase_pw:
-        showcase_pw = "showcase-dev-password"
+        showcase_pw = _DEV_SHOWCASE_PASSWORD
         print(
             "[web] WARNING: LCV_SHOWCASE_PASSWORD not set; using a dev default password.",
             file=sys.stderr,
@@ -1194,7 +1366,20 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["SUPABASE_DATABASE_URL"] = ""
         auth = make_user_store(sqlite_path, None)
         _seed_users(auth)
-    uvicorn.run(create_app(config, auth), host=args.host, port=args.port)
+    exposed = _default_password_account(auth, args.host)
+    if exposed:
+        print(
+            f"[web] ERROR: account '{exposed}' still has the default password; refusing to "
+            f"listen on {args.host}. Change it, or use --host 127.0.0.1.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1
+    app = create_app(config, auth)
+    # Loading takes about a minute. Done on the first Start it holds the single
+    # live slot, so a retry or page refresh gets "session busy".
+    threading.Thread(target=get_pipeline, args=(app.state.lcv,), daemon=True).start()
+    uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
 

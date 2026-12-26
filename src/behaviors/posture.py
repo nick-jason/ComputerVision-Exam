@@ -83,11 +83,17 @@ def sleeping(
     min_duration_s: float = 4.0,
     still_threshold: float = 0.10,
     posture_fraction: float = 0.8,
+    ear_threshold: float = 0.20,
+    ear_closed_fraction: float = 0.6,
 ) -> BehaviorResult:
     """Sleeping if a sleep posture (lying / head-down) holds for most of the
     last ``window_s``, was already present ``min_duration_s`` ago, and the
     person barely moved (bbox center wander < ``still_threshold`` x bbox
-    height over the whole window)."""
+    height over the whole window). When eye-aspect-ratio data is available
+    in the window, the eyes must also be closed most of the time (or the
+    head must be nodding repeatedly) -- a person reading head-down with
+    open eyes is not sleeping. Without EAR data the posture+stillness
+    heuristic applies unchanged."""
     samples = state.window(window_s)
     if len(samples) < 3:
         return BehaviorResult(False, 0.0, "insufficient history")
@@ -132,11 +138,31 @@ def sleeping(
         return BehaviorResult(False, float(fraction), "bbox not visible")
     first_center = centers[0]
     still = max(distance(c, first_center) for c in centers) / bbox_h
+
+    # Eye gate (only when EAR samples exist in this window): eyes closed
+    # most of the time, or repeated nodding into the sleep posture.
+    ear_detail = ""
+    ears = [s.ear for s in state.face_window(window_s) if s.ear is not None]
+    if ears:
+        closed = sum(1 for e in ears if e < float(ear_threshold)) / len(ears)
+        nods = sum(
+            1
+            for prev, cur in zip(postures, postures[1:])
+            if prev is None and cur is not None
+        )
+        ear_detail = f" ear_closed={closed:.2f} nods={nods}"
+        if closed < float(ear_closed_fraction) and nods < 2:
+            return BehaviorResult(
+                False,
+                float(fraction),
+                f"posture={latest_posture} frac={fraction:.2f} still={still:.3f}{ear_detail} (eyes open)",
+            )
+
     active = still < float(still_threshold)
     return BehaviorResult(
         active,
         float(fraction),
-        f"posture={latest_posture} frac={fraction:.2f} still={still:.3f}",
+        f"posture={latest_posture} frac={fraction:.2f} still={still:.3f}{ear_detail}",
     )
 
 

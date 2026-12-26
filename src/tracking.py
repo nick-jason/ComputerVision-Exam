@@ -27,10 +27,20 @@ class TrackSample:
 
 @dataclass(slots=True)
 class FaceSample:
-    """One face-landmark attempt: MAR value, or None when no face was found."""
+    """One face-landmark attempt: MAR/EAR values, or None when no face found."""
 
     timestamp: float
     mar: Optional[float]
+    ear: Optional[float] = None
+
+
+@dataclass(slots=True)
+class DeviceSample:
+    """Whether earbuds/smartwatch were near this person at an instant."""
+
+    timestamp: float
+    earbuds: bool
+    smartwatch: bool
 
 
 @dataclass(slots=True)
@@ -51,6 +61,7 @@ class TrackState:
     samples: deque = field(default_factory=deque)
     face_samples: deque = field(default_factory=deque)
     phone_samples: deque = field(default_factory=deque)
+    device_samples: deque = field(default_factory=deque)
     first_seen: float = 0.0
     last_seen: float = 0.0
 
@@ -70,10 +81,20 @@ class TrackState:
             self.face_samples.popleft()
         while self.phone_samples and self.phone_samples[0].timestamp < cutoff:
             self.phone_samples.popleft()
+        while self.device_samples and self.device_samples[0].timestamp < cutoff:
+            self.device_samples.popleft()
 
-    def add_face(self, timestamp: float, mar: Optional[float], window_s: float) -> None:
-        self.face_samples.append(FaceSample(float(timestamp), mar))
+    def add_face(
+        self, timestamp: float, mar: Optional[float], window_s: float, ear: Optional[float] = None
+    ) -> None:
+        self.face_samples.append(FaceSample(float(timestamp), mar, ear))
         self._prune_aux(self.face_samples, float(timestamp) - float(window_s))
+
+    def add_device(self, timestamp: float, earbuds: bool, smartwatch: bool, window_s: float) -> None:
+        self.device_samples.append(
+            DeviceSample(float(timestamp), bool(earbuds), bool(smartwatch))
+        )
+        self._prune_aux(self.device_samples, float(timestamp) - float(window_s))
 
     def add_phone(
         self, timestamp: float, near: bool, window_s: float, score: float = float("inf")
@@ -101,6 +122,13 @@ class TrackState:
         end = self.phone_samples[-1].timestamp
         start = end - float(seconds)
         return [s for s in self.phone_samples if s.timestamp >= start]
+
+    def device_window(self, seconds: float) -> List[DeviceSample]:
+        if not self.device_samples:
+            return []
+        end = self.device_samples[-1].timestamp
+        start = end - float(seconds)
+        return [s for s in self.device_samples if s.timestamp >= start]
 
     def window(self, seconds: float, now: Optional[float] = None) -> List[TrackSample]:
         """Samples from the last ``seconds`` up to the latest sample."""
@@ -190,11 +218,18 @@ class TrackManager:
         self._prune(timestamp)
 
     def add_face(
-        self, track_id: int, timestamp: float, mar: Optional[float]
+        self, track_id: int, timestamp: float, mar: Optional[float], ear: Optional[float] = None
     ) -> None:
         state = self._state_for(track_id, timestamp)
         if state is not None:
-            state.add_face(float(timestamp), mar, self.window_s)
+            state.add_face(float(timestamp), mar, self.window_s, ear=ear)
+
+    def add_device(
+        self, track_id: int, timestamp: float, earbuds: bool, smartwatch: bool
+    ) -> None:
+        state = self._state_for(track_id, timestamp)
+        if state is not None:
+            state.add_device(float(timestamp), bool(earbuds), bool(smartwatch), self.window_s)
 
     def add_phone(
         self, track_id: int, timestamp: float, near: bool, score: float = float("inf")

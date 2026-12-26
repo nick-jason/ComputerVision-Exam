@@ -121,7 +121,9 @@ def _restore_analysis_jobs(state: Any) -> None:
                 cur.execute(
                     """
                     SELECT e.job_id, e.behavior, e.track_id, e.confidence,
-                           e.duration_s, e.bbox, e.started_at, e.ended_at
+                           e.duration_s, e.bbox, e.started_at, e.ended_at, e.suspicious_score,
+                           -- NULL (not an error) until the meta column exists
+                           to_jsonb(e) -> 'meta'
                     FROM events e
                     WHERE COALESCE(e.source, 'live') = 'upload'
                       AND e.job_id IS NOT NULL
@@ -141,6 +143,8 @@ def _restore_analysis_jobs(state: Any) -> None:
                 "confidence": float(r[3] or 0.0),
                 "duration_s": float(r[4] or 0.0),
                 "bbox": [int(v) for v in (r[5] or [])],
+                "suspicious_score": int(r[8] or 0),
+                "meta": dict(r[9] or {}),
             }
         )
 
@@ -244,6 +248,7 @@ def _run_analysis_job(state: Any, job: dict, load_pipeline: Callable[[], Any]) -
             should_cancel=lambda: bool(job.get("_cancel_requested")),
             output_path=output_path,
             max_duration_s=state.analysis_max_duration_s,
+            seats=job.get("seats") or None,
         )
         # Inference is done; the upload below does not need the GPU.
         state.session_lock.release()

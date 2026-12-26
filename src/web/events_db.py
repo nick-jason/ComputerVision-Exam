@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS events (
     clip_path text NOT NULL DEFAULT '',
     snapshot_storage_path text NOT NULL DEFAULT '',
     clip_storage_path text NOT NULL DEFAULT '',
+    suspicious_score integer NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now()
 )
 """
@@ -68,6 +69,14 @@ ALTER TABLE events ADD COLUMN IF NOT EXISTS job_id uuid REFERENCES analysis_jobs
 
 _ALTER_EVENTS_SOURCE = """
 ALTER TABLE events ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'live'
+"""
+
+_ALTER_EVENTS_SUSPICIOUS = """
+ALTER TABLE events ADD COLUMN IF NOT EXISTS suspicious_score integer NOT NULL DEFAULT 0
+"""
+
+_ALTER_EVENTS_META = """
+ALTER TABLE events ADD COLUMN IF NOT EXISTS meta jsonb
 """
 
 _ALTER_JOBS_STORAGE = """
@@ -153,6 +162,8 @@ class PostgresEventWriter:
                                 cur.execute(_CREATE_EVENTS)
                                 cur.execute(_ALTER_EVENTS_JOB)
                                 cur.execute(_ALTER_EVENTS_SOURCE)
+                                cur.execute(_ALTER_EVENTS_SUSPICIOUS)
+                                cur.execute(_ALTER_EVENTS_META)
                                 cur.execute(_CREATE_INDEX)
                                 cur.execute(_CREATE_USER_INDEX)
                                 self._schema_ready = True
@@ -177,8 +188,9 @@ class PostgresEventWriter:
                                 INSERT INTO events (
                                     user_id, track_id, behavior, confidence, duration_s,
                                     bbox, started_at, ended_at, snapshot_path, clip_path,
-                                    snapshot_storage_path, clip_storage_path, job_id, source
-                                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                                    snapshot_storage_path, clip_storage_path, job_id, source,
+                                    suspicious_score, meta
+                                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                                 ON CONFLICT (user_id, started_at, track_id, behavior) DO NOTHING
                                 RETURNING id
                                 """,
@@ -201,6 +213,8 @@ class PostgresEventWriter:
                                     else "",
                                     self.job_id,
                                     self.source,
+                                    int(payload.get("suspicious_score", 0) or 0),
+                                    self._jsonb(dict(payload.get("meta") or {})),
                                 ),
                             )
                             return cur.fetchone() is not None

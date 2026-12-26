@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { streamUrl } from "../api";
 import { behaviorLabel } from "../lib/behaviors";
+import { loadSeats, saveSeats, seatsMessage, seatsValid } from "../lib/seats";
 import { clearCanvas, drawResult } from "../overlay";
-import type { FrameResult, User } from "../types";
+import type { FrameResult, Seat, User } from "../types";
 
 const CAPTURE_WIDTH = 640;
 const CAPTURE_INTERVAL_MS = 100; // ~10 fps uploads; server inference is the bottleneck
@@ -28,10 +29,28 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
   const audioRef = useRef<AudioContext | null>(null);
   const mirrorRef = useRef(false);
   const beepRef = useRef(true);
+  const connectingRef = useRef(false);
   const closedRef = useRef(onSessionClosed);
   closedRef.current = onSessionClosed;
   const userRef = useRef(user);
   userRef.current = user;
+  const [seats, setSeats] = useState<Seat[]>(loadSeats);
+  const seatsRef = useRef(seats);
+  seatsRef.current = seats;
+
+  function sendSeats(): void {
+    const ws = wsRef.current;
+    if (ws?.readyState === WebSocket.OPEN && seatsValid(seatsRef.current)) {
+      ws.send(seatsMessage(seatsRef.current));
+    }
+  }
+
+  // Half-typed (empty or duplicate) names are neither saved nor sent.
+  useEffect(() => {
+    if (!seatsValid(seats)) return;
+    saveSeats(seats);
+    sendSeats();
+  }, [seats]);
 
   useEffect(() => {
     return () => {
@@ -132,6 +151,18 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
         setStatus("Another analysis session is already active. Try again later.");
       } else if (data.error === "session_expired") {
         setStatus("Session ended (showcase time limit). Start again to continue.");
+      } else if (data.error === "inference_failed") {
+        setStatus("Analysis crashed on the server. Start again to restart it.");
+      }
+      // Server is closing/rejecting this session; stop the local loop now.
+      if (
+        data.error === "session_busy" ||
+        data.error === "session_expired" ||
+        data.error === "inference_failed"
+      ) {
+        window.clearInterval(timerRef.current);
+        timerRef.current = undefined;
+        setStreaming(false);
       }
       return; // transient errors (bad_frame etc.) are ignored
     }
@@ -149,7 +180,8 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
       if (data.alerts && data.alerts.length > 0) {
         beep();
         for (const alert of data.alerts) {
-          addLog(`${behaviorLabel(alert.behavior)} · #${alert.track_id}`);
+          const seat = data.people?.find((p) => p.track_id === alert.track_id)?.seat;
+          addLog(`${behaviorLabel(alert.behavior)} · ${seat ?? `#${alert.track_id}`}`);
         }
       }
     }
@@ -157,7 +189,8 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
 
   async function startAnalysis(): Promise<void> {
     const video = videoRef.current;
-    if (!video) return;
+    if (!video || connectingRef.current || wsRef.current) return;
+    connectingRef.current = true;
     setStatus(null);
     try {
       if (!streamRef.current) {
@@ -171,6 +204,7 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
         setCameraOn(true);
       }
     } catch {
+      connectingRef.current = false;
       setStatus("Camera access failed — check browser permission and that no other app is using the camera.");
       return;
     }
@@ -178,28 +212,42 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
     const ws = new WebSocket(streamUrl());
     wsRef.current = ws;
     ws.onopen = () => {
+      if (wsRef.current !== ws) return;
+      connectingRef.current = false;
       setStreaming(true);
       setCameraOn(true);
       addLog("Analysis started");
       setStatus("Connected — loading models on the server…");
+      sendSeats(); // the server holds them until the models are ready
       window.clearInterval(timerRef.current);
       timerRef.current = window.setInterval(captureFrame, CAPTURE_INTERVAL_MS);
     };
-    ws.onmessage = handleMessage;
-    ws.onerror = () => setStatus("Connection error — is the server running?");
+    ws.onmessage = (event) => {
+      if (wsRef.current !== ws) return;
+      handleMessage(event);
+    };
+    ws.onerror = () => {
+      if (wsRef.current !== ws) return;
+      setStatus("Connection error — is the server running?");
+    };
     ws.onclose = () => {
+      if (wsRef.current !== ws) return;
+      connectingRef.current = false;
       window.clearInterval(timerRef.current);
       timerRef.current = undefined;
+      wsRef.current = null;
       setStreaming(false);
       if (userRef.current?.role === "owner") closedRef.current?.();
     };
   }
 
   function stopAnalysis(): void {
+    connectingRef.current = false;
     window.clearInterval(timerRef.current);
     timerRef.current = undefined;
-    wsRef.current?.close();
+    const ws = wsRef.current;
     wsRef.current = null;
+    ws?.close();
     setStreaming(false);
     setStatus("Analysis stopped.");
     clearCanvas(canvasRef.current);
@@ -233,6 +281,8 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
     beepOn,
     cameraOn,
     alertLog,
+    seats,
+    setSeats,
     videoRef,
     canvasRef,
     handleMirrorChange,

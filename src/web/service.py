@@ -27,10 +27,12 @@ import numpy as np
 from app import _apply_pipeline_result, evaluate_behaviors
 
 from ..alerts import Alerter
+from ..behaviors.suspicious import SuspicionScorer
 from ..events import EventManager
 from ..logger import EventLogger
 from ..overlay import draw_phone_boxes, draw_pose
 from ..recorder import Recorder
+from ..seats import SeatMap, parse_seats
 from ..tracking import TrackManager
 from .storage import StorageUploadQueue, storage_key_for_local_path
 
@@ -49,9 +51,10 @@ def decode_jpeg(data: bytes) -> Optional[np.ndarray]:
     return frame
 
 
-def _serialize_person(det, tags: str) -> dict[str, Any]:
+def _serialize_person(det, tags: str, seat: Optional[str] = None) -> dict[str, Any]:
     return {
         "track_id": int(det.track_id) if det.track_id is not None else None,
+        "seat": seat,
         "bbox": [round(float(v)) for v in det.bbox[:4]],
         "conf": round(float(det.conf), 4),
         "tags": tags,
@@ -111,6 +114,8 @@ class FrameService:
             release_s=float(events_cfg.get("release_s", 0.5)),
             cooldown_s=float(events_cfg.get("cooldown_s", 4.0)),
         )
+        self.scorer = SuspicionScorer(self.thresholds)
+        self.seat_map = SeatMap()  # empty until the browser sends seats
 
         recording_cfg = recording_cfg or {}
         self.save_snapshots = bool(save_snapshots)
@@ -122,7 +127,7 @@ class FrameService:
             pre_roll_s=float(recording_cfg.get("pre_roll_s", 5.0)),
             post_roll_s=float(recording_cfg.get("post_roll_s", 3.0)),
             enabled=self.record_enabled and (self.save_snapshots or self.save_clips),
-            max_clip_s=float(recording_cfg.get("max_clip_s", 30.0)),
+            max_clip_s=float(recording_cfg.get("max_clip_s", 15.0)),
             snapshot_coalesce_s=float(recording_cfg.get("snapshot_coalesce_s", 2.0)),
             on_clip_written=self._enqueue_clip_upload
             if storage_queue is not None
@@ -139,12 +144,12 @@ class FrameService:
         )
         alerts_cfg = alerts_cfg or {}
         # No local beep on the server: the browser beeps on ALERT payloads.
+        # Webhooks go to the owner, so a live-only (showcase) session, whose
+        # visitors are not the owner's class, never triggers them.
         self.alerter = Alerter(
             beep_enabled=False,
-            telegram_enabled=self.record_enabled
-            and bool(alerts_cfg.get("telegram", False)),
-            discord_enabled=self.record_enabled
-            and bool(alerts_cfg.get("discord", False)),
+            telegram_enabled=self.record_enabled and bool(alerts_cfg.get("telegram", False)),
+            discord_enabled=self.record_enabled and bool(alerts_cfg.get("discord", False)),
         )
         self._phone_boxes: list = []
         self._latest_frame: Optional[np.ndarray] = None
@@ -153,6 +158,10 @@ class FrameService:
         self._first_submitted_seq = -1
         self._last_submitted_seq = -1
         self._closed = False
+
+    def set_seats(self, raw) -> None:
+        """Replace the seat zones (browser JSON). Raises ValueError when bad."""
+        self.seat_map.set_seats(parse_seats(raw))
 
     # -------------------------------------------------------------- process
 
@@ -238,8 +247,24 @@ class FrameService:
         if updated_boxes is not None:
             self._phone_boxes = updated_boxes
 
-        annotations, counts, active_map = evaluate_behaviors(
+        annotations, counts, active_map, signals_by_track = evaluate_behaviors(
             self.tracks, self.thresholds, self.beh_kpt_conf
+        )
+        seats = self.seat_map.assign(
+            result.submitted_at,
+            {
+                int(det.track_id): (det.bbox, det.keypoints)
+                for det in result.poses
+                if det.track_id is not None
+            },
+            self._latest_shape,
+        )
+        active_map, suspicious_by_track = self.scorer.step(
+            result.submitted_at,
+            active_map,
+            signals_by_track,
+            self.tracks.tracks.keys(),
+            seats={t: self.seat_map.seat_of(t) for t in self.tracks.tracks},
         )
         bbox_by_track = {
             tid: state.latest.bbox
@@ -251,7 +276,9 @@ class FrameService:
             now_perf=result.submitted_at,
             wall_now=wall,
             bbox_by_track=bbox_by_track,
+            suspicious_by_track=suspicious_by_track,
         )
+        self.scorer.annotate(self.event_manager.active_events.values())
         if self._on_finished_event is not None:
             for record in finished:
                 try:
@@ -263,11 +290,16 @@ class FrameService:
             self._record(
                 result.poses, frame, result.submitted_at, started, finished, annotations
             )
+        # After _record so the webhook can attach the snapshot. The browser
+        # beep rides the "alerts" payload below.
+        for event in started:
+            self.alerter.notify(event)
 
         people = [
             _serialize_person(
                 det,
                 annotations.get(int(det.track_id), "") if det.track_id is not None else "",
+                seats.get(int(det.track_id)) if det.track_id is not None else None,
             )
             for det in result.poses
         ]
@@ -288,10 +320,20 @@ class FrameService:
             "total_ms": round(float(result.total_ms), 1),
             "dropped": int(getattr(self.pipeline, "dropped", 0) or 0),
             "people": people,
+            "seats": self.seat_map.seats,
             "phones": phones,
             "counts": counts,
+            "suspicious_scores": {
+                str(int(tid)): int(score) for tid, score in suspicious_by_track.items()
+            },
+            "suspicious_threshold": int(self.thresholds.get("suspicious_threshold", 50)),
             "alerts": [
-                {"behavior": e.behavior, "track_id": int(e.track_id)} for e in started
+                {
+                    "behavior": e.behavior,
+                    "track_id": int(e.track_id),
+                    "suspicious_score": int(e.suspicious_score),
+                }
+                for e in started
             ],
             "active_events": [
                 {"track_id": int(tid), "behavior": behavior}
@@ -343,7 +385,6 @@ class FrameService:
                     event.started_perf,
                     event.started_wall,
                 )
-            self.alerter.notify(event)
         for record in finished:
             self.event_logger.log(record)
         if not self.recorder.is_recording:

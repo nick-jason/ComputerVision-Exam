@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -19,6 +20,9 @@ CSV_FIELDS = [
     "bbox",
     "snapshot_path",
     "clip_path",
+    "suspicious_score",
+    "ended_at",
+    "meta",
 ]
 
 # Guards events.csv/jsonl across the logger and the web server's delete routes,
@@ -98,6 +102,8 @@ class EventLogger:
             bbox=longest.bbox,
             snapshot_path=snapshot,
             clip_path=group[0].clip_path,
+            suspicious_score=max(int(r.suspicious_score) for r in group),
+            meta={k: v for r in group for k, v in r.meta.items()},
         )
 
     def _write_record(self, record: FinishedEvent) -> None:
@@ -112,6 +118,9 @@ class EventLogger:
             "bbox": _bbox_csv(record.bbox),
             "snapshot_path": record.snapshot_path,
             "clip_path": record.clip_path,
+            "suspicious_score": f"{int(record.suspicious_score)}",
+            "ended_at": record.ended_wall.isoformat(timespec="seconds"),
+            "meta": json.dumps(record.meta) if record.meta else "",
         }
         payload = {
             "timestamp": timestamp,
@@ -123,6 +132,8 @@ class EventLogger:
             "bbox": bbox_list,
             "snapshot_path": record.snapshot_path,
             "clip_path": record.clip_path,
+            "suspicious_score": int(record.suspicious_score),
+            "meta": dict(record.meta),
         }
         if self._db_writer is not None:
             try:
@@ -140,6 +151,24 @@ class EventLogger:
             if not self.csv_path.exists():
                 with open(self.csv_path, "w", newline="", encoding="utf-8") as handle:
                     csv.DictWriter(handle, fieldnames=CSV_FIELDS).writeheader()
+            else:
+                # Logs from older versions or the other branch lack columns:
+                # migrate the header once instead of writing ragged rows.
+                with open(self.csv_path, "r", newline="", encoding="utf-8") as handle:
+                    header = handle.readline()
+                if set(CSV_FIELDS) - set(header.strip().split(",")):
+                    # The rewrite drops columns we do not know: keep the original.
+                    shutil.copyfile(self.csv_path, f"{self.csv_path}.bak")
+                    with open(self.csv_path, "r", newline="", encoding="utf-8") as handle:
+                        old_rows = list(csv.DictReader(handle))
+                    with open(self.csv_path, "w", newline="", encoding="utf-8") as handle:
+                        writer = csv.DictWriter(
+                            handle, fieldnames=CSV_FIELDS, extrasaction="ignore"
+                        )
+                        writer.writeheader()
+                        for old in old_rows:
+                            old.setdefault("suspicious_score", "0")
+                            writer.writerow(old)
             with open(self.csv_path, "a", newline="", encoding="utf-8") as handle:
                 csv.DictWriter(handle, fieldnames=CSV_FIELDS).writerow(row)
             with open(self.jsonl_path, "a", encoding="utf-8") as handle:

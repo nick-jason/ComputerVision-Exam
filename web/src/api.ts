@@ -1,4 +1,4 @@
-import type { AnalysisJob, EventRow, User } from "./types";
+import type { AnalysisJob, EventRow, Seat, User } from "./types";
 
 // Same-origin by default (Vite proxy in dev, FastAPI static serving in prod).
 // Set VITE_API_BASE_URL / VITE_WS_URL when hosting the frontend separately
@@ -100,6 +100,7 @@ export async function deleteEvent(id: string): Promise<void> {
 export function uploadAnalysis(
   file: File,
   onProgress?: (percent: number) => void,
+  seats: Seat[] = [],
 ): Promise<AnalysisJob> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -125,8 +126,25 @@ export function uploadAnalysis(
     xhr.onerror = () => reject(new Error("Upload failed — connection error"));
     const form = new FormData();
     form.append("file", file);
+    if (seats.length > 0) form.append("seats", JSON.stringify(seats));
     xhr.send(form);
   });
+}
+
+/** Seat boxes (fractions of the frame) found in one still image. */
+export async function detectSeats(image: Blob): Promise<Seat["rect"][]> {
+  const form = new FormData();
+  form.append("file", image, "frame.jpg");
+  const response = await fetch(`${API_BASE}/api/seats/detect`, {
+    method: "POST",
+    credentials: "include",
+    body: form,
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Seat detection failed (${response.status})`));
+  }
+  const body = (await response.json()) as { rects: Seat["rect"][] };
+  return body.rects;
 }
 
 export async function fetchAnalysisJobs(): Promise<AnalysisJob[]> {

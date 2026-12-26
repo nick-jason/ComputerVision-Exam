@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from fastapi.testclient import TestClient  # noqa: E402
 
 from server import create_app  # noqa: E402
-from src.models import PoseDetection  # noqa: E402
+from src.models import DetectionBox, PoseDetection  # noqa: E402
 from src.pipeline import PipelineResult  # noqa: E402
 from src.web.auth import UserStore  # noqa: E402
 
@@ -53,6 +53,15 @@ class FakeAnalysisPipeline:
             detect_ms=0.0,
             faces={},
         )
+
+    def detect_seats(self, frame):
+        return [DetectionBox(np.array([0, 0, 32, 32], dtype=np.float32), 0.9, "person", 0)]
+
+
+def _jpeg() -> bytes:
+    import cv2
+
+    return cv2.imencode(".jpg", np.zeros((64, 64, 3), dtype=np.uint8))[1].tobytes()
 
 
 class TestEventsApi(unittest.TestCase):
@@ -171,6 +180,99 @@ class TestEventsApi(unittest.TestCase):
             )
             self.assertFalse((self.owner_dir / "snapshots" / "a.jpg").exists())
             self.assertFalse((self.owner_dir / "clips" / "a.mp4").exists())
+
+    def test_delete_keeps_media_shared_with_another_event(self):
+        jsonl = self.owner_dir / "events.jsonl"
+        other = json.loads(jsonl.read_text(encoding="utf-8"))
+        other.update(track_id=2, clip_path="")  # same snapshot, no clip
+        with jsonl.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(other) + "\n")
+        with TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            events = client.get("/api/events").json()["events"]
+            first = next(e for e in events if e["track_id"] == 1)
+            resp = client.request("DELETE", f"/api/events/{first['id']}")
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue((self.owner_dir / "snapshots" / "a.jpg").exists())
+            self.assertFalse((self.owner_dir / "clips" / "a.mp4").exists())
+
+    def test_upload_refused_from_headers(self):
+        self.app.state.lcv.analysis_max_bytes = 10
+        files = {"file": ("clip.mp4", b"0" * 2_000_000, "video/mp4")}
+        with TestClient(self.app) as client:
+            # Not logged in wins over too large: nothing about the body is read.
+            self.assertEqual(client.post("/api/analysis", files=files).status_code, 401)
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            self.assertEqual(client.post("/api/analysis", files=files).status_code, 413)
+
+    def test_detect_seats(self):
+        image = {"file": ("frame.jpg", _jpeg(), "image/jpeg")}
+        with TestClient(self.app) as client:
+            self.assertEqual(client.post("/api/seats/detect", files=image).status_code, 401)
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            resp = client.post("/api/seats/detect", files=image)
+            self.assertEqual(resp.status_code, 200, resp.text)
+            self.assertEqual(resp.json(), {"rects": [[0.0, 0.0, 0.5, 0.5]]})
+            bad = {"file": ("frame.jpg", b"not an image", "image/jpeg")}
+            self.assertEqual(client.post("/api/seats/detect", files=bad).status_code, 422)
+            big = {"file": ("frame.jpg", b"0" * 3_100_000, "image/jpeg")}
+            self.assertEqual(client.post("/api/seats/detect", files=big).status_code, 413)
+
+            def broken(frame):
+                raise RuntimeError("the object detector is not loaded")
+
+            self.app.state.lcv.analysis_pipeline.detect_seats = broken
+            resp = client.post("/api/seats/detect", files=image)
+            self.assertEqual(resp.status_code, 503)
+            self.assertIn("by hand", resp.json()["detail"])
+
+    def test_bad_seats_upload_is_refused(self):
+        with TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            resp = client.post(
+                "/api/analysis",
+                files={"file": ("clip.mp4", b"x", "video/mp4")},
+                data={"seats": '[{"name": "", "rect": [0, 0, 1, 1]}]'},
+            )
+            self.assertEqual(resp.status_code, 422)
+            self.assertIn("invalid seats", resp.json()["detail"])
+
+    def test_showcase_holds_one_analysis_job(self):
+        self.app.state.lcv.jobs["x"] = {"username": "showcase", "status": "processing"}
+        with TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "showcase", "password": "showcase-pass"})
+            resp = client.post(
+                "/api/analysis", files={"file": ("clip.mp4", b"x", "video/mp4")}
+            )
+            self.assertEqual(resp.status_code, 429)
+
+    def test_stream_reports_a_dead_pipeline(self):
+        service = SimpleNamespace(
+            record_enabled=False,
+            poll_result=lambda after_seq: None,
+            close=lambda: None,
+            pipeline=SimpleNamespace(error=RuntimeError("boom")),
+        )
+        app = create_app(
+            {"web": {}, "recording": {"output_dir": str(self.owner_dir.parent)}},
+            self.app.state.lcv.auth,
+            service_factory=lambda user: service,
+        )
+        with TestClient(app) as client:
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            with client.websocket_connect("/ws/stream") as ws:
+                self.assertEqual(ws.receive_json()["status"], "ready")
+                self.assertEqual(ws.receive_json()["error"], "inference_failed")
+
+    def test_default_password_blocks_public_host(self):
+        from server import _default_password_account
+
+        auth = self.app.state.lcv.auth
+        self.assertEqual(_default_password_account(auth, "0.0.0.0"), "")
+        with mock.patch.dict(os.environ, {"LCV_OWNER_USERNAME": "admin"}):
+            auth.ensure_user("admin", "owner-dev-password-change-me", "owner")
+            self.assertEqual(_default_password_account(auth, "0.0.0.0"), "admin")
+            self.assertEqual(_default_password_account(auth, "127.0.0.1"), "")
 
     def test_stream_rejects_foreign_origin(self):
         from starlette.websockets import WebSocketDisconnect
@@ -466,6 +568,8 @@ class _RestoreCursor:
                     [0, 0, 10, 10],
                     datetime.datetime(2026, 12, 9, 11, 0, 0, tzinfo=datetime.timezone.utc),
                     datetime.datetime(2026, 12, 9, 11, 0, 2, tzinfo=datetime.timezone.utc),
+                    85,
+                    {"seat": "A"},
                 )
             ]
         return []

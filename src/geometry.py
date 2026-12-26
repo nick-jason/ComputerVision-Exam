@@ -196,6 +196,45 @@ def mouth_aspect_ratio(landmarks: np.ndarray) -> Optional[float]:
     return float(distance(upper, lower) / denom)
 
 
+# MediaPipe Face Landmarker (478-point) eye indices used for EAR.
+# Each eye: two corners and two vertical (upper, lower) pairs.
+_LEFT_EYE = (33, 133, (159, 145), (160, 144))
+_RIGHT_EYE = (362, 263, (386, 374), (385, 380))
+
+
+def _eye_aspect_ratio(pts: np.ndarray, eye) -> Optional[float]:
+    corner_a, corner_b, pair_a, pair_b = eye
+    width = distance(pts[corner_a], pts[corner_b])
+    if width < 1e-6:
+        return None
+    vertical = distance(pts[pair_a[0]], pts[pair_a[1]]) + distance(pts[pair_b[0]], pts[pair_b[1]])
+    return float(vertical / (2.0 * width))
+
+
+def eye_aspect_ratio(landmarks: np.ndarray) -> Optional[float]:
+    """Eye Aspect Ratio from face landmarks in pixel coordinates.
+
+    EAR = mean vertical eye opening / eye-corner width, averaged over both
+    eyes. Open eyes sit around 0.25-0.35, closed eyes drop below ~0.15.
+    """
+    pts = np.asarray(landmarks, dtype=np.float64)
+    if pts.ndim != 2 or len(pts) <= max(
+        _LEFT_EYE[0], _LEFT_EYE[1], _RIGHT_EYE[0], _RIGHT_EYE[1], 386
+    ):
+        return None
+    values = []
+    for eye in (_LEFT_EYE, _RIGHT_EYE):
+        indices = [eye[0], eye[1], eye[2][0], eye[2][1], eye[3][0], eye[3][1]]
+        if not np.all(np.isfinite(pts[indices])):
+            continue
+        value = _eye_aspect_ratio(pts, eye)
+        if value is not None:
+            values.append(value)
+    if not values:
+        return None
+    return float(np.mean(values))
+
+
 def head_crop_bounds(
     keypoints: np.ndarray,
     frame_shape: Sequence[int],

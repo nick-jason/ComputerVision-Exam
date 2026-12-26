@@ -26,6 +26,8 @@ class ActiveEvent:
     bbox: tuple[float, float, float, float]
     snapshot_path: str = ""
     clip_path: str = ""
+    suspicious_score: int = 0
+    meta: dict = field(default_factory=dict)  # seat name, suspicious reason
 
 
 @dataclass(slots=True)
@@ -39,6 +41,8 @@ class FinishedEvent:
     bbox: tuple[float, float, float, float]
     snapshot_path: str = ""
     clip_path: str = ""
+    suspicious_score: int = 0
+    meta: dict = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -73,12 +77,15 @@ class EventManager:
         now_perf: float,
         wall_now: datetime,
         bbox_by_track: Mapping[int, Sequence[float]],
+        suspicious_by_track: Optional[Mapping[int, int]] = None,
     ) -> tuple[list[ActiveEvent], list[FinishedEvent]]:
         """Advance all state machines. Returns (started, finished) this tick.
 
         ``active_map`` maps track_id -> {behavior: confidence}.
-        Started events are live ``ActiveEvent`` objects: callers may fill in
-        ``snapshot_path`` / ``clip_path`` before the event finishes.
+        ``suspicious_by_track`` maps track_id -> suspicious score (0-100);
+        each event keeps the highest it saw. Started events are live ``ActiveEvent``
+        objects: callers may fill in ``snapshot_path`` / ``clip_path``
+        before the event finishes.
         """
         started: list[ActiveEvent] = []
         finished: list[FinishedEvent] = []
@@ -89,6 +96,11 @@ class EventManager:
             tid = int(track_id)
             for behavior, confidence in behaviors.items():
                 key = (tid, str(behavior))
+                score = (
+                    int(suspicious_by_track.get(tid, 0))
+                    if suspicious_by_track is not None
+                    else None
+                )
                 present.add(key)
                 bbox_tuple = self._bbox_tuple(bbox_by_track.get(tid))
 
@@ -96,6 +108,8 @@ class EventManager:
                     self._releasing.pop(key, None)
                     event = self._active[key]
                     event.confidence = float(confidence)
+                    if score is not None:
+                        event.suspicious_score = max(event.suspicious_score, score)
                     if bbox_tuple is not None:
                         event.bbox = bbox_tuple
                     continue
@@ -118,6 +132,7 @@ class EventManager:
                         started_wall=wall_now,
                         confidence=float(confidence),
                         bbox=bbox_tuple or (0.0, 0.0, 0.0, 0.0),
+                        suspicious_score=score or 0,
                     )
                     self._active[key] = event
                     self._candidates.pop(key, None)
@@ -167,6 +182,8 @@ class EventManager:
             bbox=event.bbox,
             snapshot_path=event.snapshot_path,
             clip_path=event.clip_path,
+            suspicious_score=event.suspicious_score,
+            meta=event.meta,
         )
 
     @staticmethod

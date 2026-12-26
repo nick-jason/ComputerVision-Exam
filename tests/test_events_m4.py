@@ -8,6 +8,7 @@ import csv
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -75,6 +76,18 @@ class TestEventManager(unittest.TestCase):
         started, _ = mgr.update(ACTIVE, 3.5, wall_at(3.5), BBOX)
         self.assertEqual(len(started), 1)
 
+    def test_event_keeps_the_highest_score(self):
+        mgr = self._manager()
+        mgr.update(ACTIVE, 0.0, wall_at(0), BBOX, suspicious_by_track={1: 80})
+        started, _ = mgr.update(ACTIVE, 0.6, wall_at(0.6), BBOX, suspicious_by_track={1: 80})
+        self.assertEqual(len(started), 1)
+        self.assertEqual(started[0].suspicious_score, 80)
+        mgr.update(ACTIVE, 0.9, wall_at(0.9), BBOX, suspicious_by_track={1: 40})
+        mgr.update({}, 1.2, wall_at(1.2), BBOX)
+        _, finished = mgr.update({}, 1.8, wall_at(1.8), BBOX)
+        self.assertEqual(len(finished), 1)
+        self.assertEqual(finished[0].suspicious_score, 80)
+
     def test_flush_finishes_active_events(self):
         mgr = self._manager()
         mgr.update(ACTIVE, 0.0, wall_at(0), BBOX)
@@ -116,6 +129,47 @@ class TestLogger(unittest.TestCase):
             self.assertEqual(payload["bbox"], [1, 2, 101, 202])
             self.assertEqual(payload["track_id"], 3)
             self.assertEqual(payload["duration_s"], 1.8)
+
+    def test_suspicious_score_in_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logger = EventLogger(output_dir=tmp)
+            logger.log(
+                FinishedEvent(
+                    behavior="phone_use",
+                    track_id=3,
+                    started_wall=BASE_WALL,
+                    ended_wall=wall_at(2),
+                    duration_s=1.8,
+                    confidence=0.9,
+                    bbox=(1, 2, 101, 202),
+                    suspicious_score=85,
+                )
+            )
+            logger.flush_pending_groups()
+            with open(Path(tmp) / "events.csv", newline="", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual(rows[0]["suspicious_score"], "85")
+            lines = (Path(tmp) / "events.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(json.loads(lines[0])["suspicious_score"], 85)
+
+    def test_header_migration_keeps_a_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "events.csv"
+            path.write_text("timestamp,track_id,extra\nx,1,keep-me\n", encoding="utf-8")
+            EventLogger(output_dir=tmp).log(
+                FinishedEvent(
+                    behavior="talking",
+                    track_id=2,
+                    started_wall=BASE_WALL,
+                    ended_wall=wall_at(1),
+                    duration_s=1.0,
+                    confidence=0.5,
+                    bbox=(0, 0, 10, 10),
+                )
+            )
+            with open(path, newline="", encoding="utf-8") as fh:
+                self.assertEqual([r["track_id"] for r in csv.DictReader(fh)], ["1", "2"])
+            self.assertIn("keep-me", Path(f"{path}.bak").read_text(encoding="utf-8"))
 
     def test_db_failure_keeps_local_row(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -241,6 +295,19 @@ class TestRecorder(unittest.TestCase):
             self.assertTrue(recorder.stop())
 
 
+    def test_clip_never_exceeds_max_length(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder = Recorder(
+                output_dir=tmp, pre_roll_s=5.0, post_roll_s=3.0, max_clip_s=15.0
+            )
+            for i in range(6):  # t = 0 .. 5, a full pre-roll
+                recorder.add_frame(np.zeros((8, 8, 3), dtype=np.uint8), float(i))
+            recorder.start_clip("phone_use", 1, 5.0, BASE_WALL)
+            for now in (7.0, 9.0, 11.0, 13.0, 14.0):  # alerts keep joining
+                recorder.start_clip("talking", 1, now, BASE_WALL)
+            self.assertEqual(recorder._pending[0].end_perf, 15.0)
+
+
 class TestAlerter(unittest.TestCase):
     def test_disabled_alerter_is_noop(self):
         alerter = Alerter(
@@ -255,6 +322,39 @@ class TestAlerter(unittest.TestCase):
             bbox=(0, 0, 10, 10),
         )
         self.assertIsNone(alerter.notify(event))
+
+    def test_webhook_keeps_photo_and_does_not_block(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            photo = Path(tmp) / "s.jpg"
+            photo.write_bytes(b"jpeg-bytes")
+            alerter = Alerter(beep_enabled=False)
+            alerter.telegram_enabled = True
+            alerter._telegram_token = alerter._telegram_chat_id = "x"
+            release, posted = threading.Event(), threading.Event()
+            bodies = []
+
+            def slow_post(url, body, content_type, timeout=10.0):
+                release.wait(5.0)
+                bodies.append(body)
+                posted.set()
+
+            alerter._post = slow_post
+            alerter.notify(
+                ActiveEvent(
+                    behavior="phone_use",
+                    track_id=1,
+                    started_perf=0.0,
+                    started_wall=BASE_WALL,
+                    confidence=0.9,
+                    bbox=(0, 0, 10, 10),
+                    snapshot_path=str(photo),
+                )
+            )
+            photo.unlink()  # notify returned while the post is still waiting
+            self.assertFalse(posted.is_set())
+            release.set()
+            self.assertTrue(posted.wait(5.0))
+            self.assertIn(b"jpeg-bytes", bodies[0])
 
 
 if __name__ == "__main__":
