@@ -1258,7 +1258,7 @@ def create_app(
 
     # Serve the built frontend from the same origin when present (production
     # on the home PC / behind the tunnel). Mounted last so /api wins.
-    dist_dir = Path("web/dist")
+    dist_dir = Path(__file__).resolve().parent.parent / "frontend" / "dist"
     if (dist_dir / "index.html").exists():
         app.mount("/", StaticFiles(directory=dist_dir, html=True), name="frontend")
     else:
@@ -1268,8 +1268,8 @@ def create_app(
             return {
                 "service": "LiveComputerVision API",
                 "frontend": (
-                    "not served here yet -- run 'npm run dev' in web/ and open "
-                    "http://localhost:5173, or 'npm run build' in web/ for single-origin serving"
+                    "not served here yet -- run 'npm run dev' in frontend/ and open "
+                    "http://localhost:5173, or 'npm run build' in frontend/ for single-origin serving"
                 ),
             }
 
