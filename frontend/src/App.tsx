@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { analysisVideoUrl, deleteEvent, fetchAnalysisJobs, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin } from "./api";
-import { behaviorLabel } from "./lib/behaviors";
+import { behaviorLabel, durationLines } from "./lib/behaviors";
 import Analysis from "./pages/Analysis";
 import Results from "./pages/Results";
 import { ConfirmDialog, Modal } from "./components/Modal";
@@ -1080,7 +1080,11 @@ export default function App() {
                           {row.meta?.reason && <div className="muted small">{behaviorLabel(row.meta.reason)}</div>}
                         </td>
                         <td>{who(row)}</td>
-                        <td>{row.duration_s.toFixed(1)}s</td>
+                        <td>
+                          {durationLines(row).map((line) => (
+                            <div key={line}>{line}</div>
+                          ))}
+                        </td>
                         <td>
                           <ConfidenceMeter value={row.confidence} />
                         </td>

@@ -63,8 +63,9 @@ to `thresholds.rules` in `config.yaml`.
 
 When several behaviors start together for the same person, they share one
 snapshot and clip and are logged as one row, for example `hand_to_body+phone_use`.
-A clip is at most 15 seconds, pre-roll included (`recording.max_clip_s`); the log
-row keeps the full start and end times.
+A clip is at most 30 seconds, pre-roll included (`recording.max_clip_s`); a longer
+event is cut there. The log row keeps the full start and end times, and when a
+row holds several events its Duration column lists each event's own duration.
 
 Each person also gets a **suspicious score (0–100)** that builds up and fades.
 While a signal is active it adds points every second, and the total halves in
@@ -83,6 +84,12 @@ reaches `thresholds.suspicious_threshold` (50) and ends when it fades to
 sleeping and `suspicious` episodes are logged and recorded
 (`thresholds.suspicious_record`); the other rules only tag the overlay. Rates and
 fade speed are `suspicious_weights` and `suspicious_tau_s`.
+
+In the web app (Live page and the annotated video from Video Analysis) each
+person's box shows their score: **green** below 25, **yellow** from 25, and
+**red with a thicker line** from 50. The label above it reads
+`<seat or #id> · <score> · <what they are doing>`, for example
+`Seat 3 · 72 · Phone use, Talking`. The desktop app keeps its short tags.
 
 ### Seats (web app)
 

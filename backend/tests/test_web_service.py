@@ -96,6 +96,18 @@ class TestFrameService(unittest.TestCase):
         # One tracked person, no suspicious signal yet in this frame.
         self.assertEqual(payload["suspicious_scores"], {"7": 0})
         self.assertEqual(payload["suspicious_threshold"], 70)
+        # The same score and a readable activity sit on the person for the box label.
+        self.assertEqual(payload["people"][0]["score"], 0)
+        self.assertEqual(payload["people"][0]["activity"], "")
+
+    def test_overlay_label_helpers(self):
+        from src.overlay import describe_tags, score_level
+
+        self.assertEqual(describe_tags("PHONE TALK"), "Phone use, Talking")
+        self.assertEqual(describe_tags("NEW"), "NEW")
+        self.assertEqual(
+            [score_level(s) for s in (24, 25, 49, 50)], ["low", "mid", "mid", "high"]
+        )
 
     def test_async_submit_poll_apply_latest_wins(self):
         service = FrameService(FakeAsyncPipeline(), thresholds={}, record_enabled=False)

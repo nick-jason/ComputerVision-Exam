@@ -17,8 +17,9 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
+from ..events import merge_overlapping
 from ..models import DetectionBox, PoseDetection
-from ..overlay import draw_phone_boxes, draw_pose
+from ..overlay import LEVEL_COLORS, draw_phone_boxes, draw_pose, score_level
 from ..recorder import Recorder
 from .service import FrameService
 
@@ -76,13 +77,10 @@ def analyze_video_file(
     total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     step = max(1, int(round(fps / float(target_fps)))) if target_fps and target_fps > 0 else 1
 
-    payloads: list[dict] = []
+    records: list = []
 
     def collect(record) -> None:
-        payload = _event_payload(record)
-        payloads.append(payload)
-        if on_event is not None:
-            on_event(payload)
+        records.append(record)  # reported once at the end, merged per person
 
     service = FrameService(
         pipeline,
@@ -181,7 +179,10 @@ def analyze_video_file(
                 if writer is not None:
                     annotated = frame.copy()
                     people = []
-                    annotations: dict[int, str] = {}
+                    labels: dict[int, str] = {}
+                    box_colors: dict[int, tuple[int, int, int]] = {}
+                    thick: set[int] = set()
+                    limit = float(service.scorer.on_score)
                     for person in payload.get("people", []):
                         det = PoseDetection(
                             track_id=person.get("track_id"),
@@ -190,10 +191,26 @@ def analyze_video_file(
                             keypoints=np.array(person["keypoints"], dtype=np.float32),
                         )
                         people.append(det)
-                        label = " ".join(v for v in (person.get("seat"), person.get("tags")) if v)
-                        if det.track_id is not None and label:
-                            annotations[int(det.track_id)] = label
-                    draw_pose(annotated, people, kpt_conf=draw_conf, annotations=annotations)
+                        if det.track_id is None:
+                            continue
+                        tid = int(det.track_id)
+                        score = int(person.get("score", 0))
+                        level = score_level(score, limit)
+                        who = person.get("seat") or f"#{tid}"
+                        labels[tid] = " · ".join(
+                            part for part in (who, str(score), person.get("activity")) if part
+                        )
+                        box_colors[tid] = LEVEL_COLORS[level]
+                        if level == "high":
+                            thick.add(tid)
+                    draw_pose(
+                        annotated,
+                        people,
+                        kpt_conf=draw_conf,
+                        labels=labels,
+                        box_colors=box_colors,
+                        thick_ids=thick,
+                    )
                     draw_phone_boxes(
                         annotated,
                         [
@@ -244,13 +261,21 @@ def analyze_video_file(
                 pass
         service.close()
 
+    # One row per person per moment: a phone event and the suspicious episode it
+    # caused overlap, so they are reported together as "phone_use+suspicious".
+    payloads = [_event_payload(record) for record in merge_overlapping(records)]
+    if on_event is not None:
+        for payload in payloads:
+            on_event(payload)
+
+    # The summary still counts each behavior on its own.
     by_behavior: dict[str, dict] = {}
-    for payload in payloads:
+    for record in records:
         bucket = by_behavior.setdefault(
-            payload["behavior"], {"count": 0, "duration_s": 0.0}
+            record.behavior, {"count": 0, "duration_s": 0.0}
         )
         bucket["count"] += 1
-        bucket["duration_s"] = round(bucket["duration_s"] + float(payload["duration_s"]), 3)
+        bucket["duration_s"] = round(bucket["duration_s"] + float(record.duration_s), 3)
     summary = {
         "frames_processed": processed,
         "duration_s": round(float(last_t), 3),

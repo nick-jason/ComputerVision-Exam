@@ -45,6 +45,68 @@ class FinishedEvent:
     meta: dict = field(default_factory=dict)
 
 
+def share_recording(event: ActiveEvent, active, max_age_s: float) -> bool:
+    """Give a new event the snapshot and clip of the same person's other active event.
+
+    One person doing two things at once (phone use, then a suspicious episode a
+    few seconds later) is one moment: it gets one snapshot, one clip and, in the
+    log, one row. Only events started within ``max_age_s`` share, so a clip
+    whose time has long passed is not reused. Returns True when shared."""
+    for other in active:
+        if other is event or other.track_id != event.track_id:
+            continue
+        if not (other.clip_path or other.snapshot_path):
+            continue
+        if event.started_perf - other.started_perf > max_age_s:
+            continue
+        event.snapshot_path, event.clip_path = other.snapshot_path, other.clip_path
+        return True
+    return False
+
+
+def merge_events(group: list[FinishedEvent]) -> FinishedEvent:
+    """One record for events of one person that belong together: behaviors
+    joined with ``+``, earliest start to latest end, highest score."""
+    if len(group) == 1:
+        return group[0]
+    started = min(r.started_wall for r in group)
+    ended = max(r.ended_wall for r in group)
+    longest = max(group, key=lambda r: r.duration_s)
+    return FinishedEvent(
+        behavior="+".join(sorted({b for r in group for b in r.behavior.split("+")})),
+        track_id=int(group[0].track_id),
+        started_wall=started,
+        ended_wall=ended,
+        duration_s=(ended - started).total_seconds(),
+        confidence=max(float(r.confidence) for r in group),
+        bbox=longest.bbox,
+        snapshot_path=next((r.snapshot_path for r in group if r.snapshot_path), ""),
+        clip_path=group[0].clip_path,
+        suspicious_score=max(int(r.suspicious_score) for r in group),
+        # "durations" keeps every event's own length, so the row shows each one.
+        meta={
+            **{k: v for r in group for k, v in r.meta.items()},
+            "durations": {b: d for r in group for b, d in r.meta.get("durations", {}).items()},
+        },
+    )
+
+
+def merge_overlapping(records: list[FinishedEvent]) -> list[FinishedEvent]:
+    """Merge each person's events that overlap in time (for offline video analysis,
+    which has no clips to group by)."""
+    runs: list[list[FinishedEvent]] = []
+    last_run: dict[int, list[FinishedEvent]] = {}
+    for record in sorted(records, key=lambda r: r.started_wall):
+        run = last_run.get(int(record.track_id))
+        if run is not None and record.started_wall <= max(r.ended_wall for r in run):
+            run.append(record)
+        else:
+            run = [record]
+            runs.append(run)
+            last_run[int(record.track_id)] = run
+    return [merge_events(run) for run in runs]
+
+
 @dataclass(slots=True)
 class _Candidate:
     since_perf: float
@@ -70,6 +132,10 @@ class EventManager:
     @property
     def active_events(self) -> Dict[Key, ActiveEvent]:
         return dict(self._active)
+
+    def open_clips(self) -> set[str]:
+        """Clip paths still used by an active event (their log row is not complete yet)."""
+        return {e.clip_path for e in self._active.values() if e.clip_path}
 
     def update(
         self,
@@ -172,12 +238,14 @@ class EventManager:
         event = self._active.pop(key)
         self._releasing.pop(key, None)
         self._cooldown_until[key] = now + self.cooldown_s
+        duration_s = max(0.0, now - event.started_perf)
+        event.meta["durations"] = {event.behavior: round(duration_s, 1)}
         return FinishedEvent(
             behavior=event.behavior,
             track_id=event.track_id,
             started_wall=event.started_wall,
             ended_wall=wall_now,
-            duration_s=max(0.0, now - event.started_perf),
+            duration_s=duration_s,
             confidence=event.confidence,
             bbox=event.bbox,
             snapshot_path=event.snapshot_path,

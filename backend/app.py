@@ -46,7 +46,7 @@ from src.behaviors import (
 from src.alerts import Alerter
 from src.capture import FrameSource
 from src.device import configure_torch, describe, resolve_device
-from src.events import EventManager
+from src.events import EventManager, share_recording
 from src.logger import EventLogger
 from src.models import FaceEngine, ObjectEngine, PoseEngine, engine_path, onnx_path
 from src.pipeline import PipelineEngine, PipelineResult
@@ -157,7 +157,7 @@ DEFAULTS: dict[str, Any] = {
         "post_roll_s": 3.0,
         "save_clips": True,
         "save_snapshots": True,
-        "max_clip_s": 15.0,
+        "max_clip_s": 30.0,
         "snapshot_coalesce_s": 2.0,
     },
     "alerts": {"beep": True, "telegram": False, "discord": False},
@@ -604,7 +604,7 @@ def main(argv: list[str] | None = None) -> int:
         pre_roll_s=float(recording_cfg.get("pre_roll_s", 5.0)),
         post_roll_s=float(recording_cfg.get("post_roll_s", 3.0)),
         enabled=log_enabled and (save_snapshots or save_clips),
-        max_clip_s=float(recording_cfg.get("max_clip_s", 15.0)),
+        max_clip_s=float(recording_cfg.get("max_clip_s", 30.0)),
         snapshot_coalesce_s=float(recording_cfg.get("snapshot_coalesce_s", 2.0)),
     )
     event_logger: EventLogger | None = None
@@ -787,6 +787,9 @@ def main(argv: list[str] | None = None) -> int:
             # Frame is fully drawn now; the recorder keeps it without copying.
             recorder.add_frame(frame, frame_time)
             for event in started_events:
+                if share_recording(event, event_manager.active_events.values(), recorder.max_clip_s):
+                    alerter.notify(event)  # same person, same moment: one snapshot, one clip
+                    continue
                 if save_snapshots:
                     event.snapshot_path = recorder.save_snapshot(
                         frame,
@@ -806,7 +809,7 @@ def main(argv: list[str] | None = None) -> int:
                 if not recorder.is_recording:
                     # No clip in progress: write any buffered simultaneous
                     # alerts as one merged log row per recording.
-                    event_logger.flush_pending_groups()
+                    event_logger.flush_pending_groups(event_manager.open_clips())
 
             if not args.headless:
                 cv2.imshow(window, frame)

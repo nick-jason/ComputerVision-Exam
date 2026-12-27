@@ -236,6 +236,76 @@ class TestLogger(unittest.TestCase):
             self.assertEqual(rows[0]["clip_path"], clip)
 
 
+class TestNoDuplicateRows(unittest.TestCase):
+    def _finished(self, behavior, start, end, clip):
+        return FinishedEvent(
+            behavior=behavior,
+            track_id=1,
+            started_wall=wall_at(start),
+            ended_wall=wall_at(end),
+            duration_s=end - start,
+            confidence=0.9,
+            bbox=(0, 0, 10, 10),
+            snapshot_path="s.jpg",
+            clip_path=clip,
+        )
+
+    def test_group_waits_until_every_event_of_the_clip_has_ended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            logger = EventLogger(output_dir=tmp)
+            logger.log(self._finished("phone_use", 0, 5, "c.mp4"))
+            # "suspicious" shares c.mp4 and is still active: nothing is written yet.
+            self.assertEqual(logger.flush_pending_groups({"c.mp4"}), 0)
+            logger.log(self._finished("suspicious", 2, 8, "c.mp4"))
+            self.assertEqual(logger.flush_pending_groups(set()), 1)
+            with open(Path(tmp) / "events.csv", newline="", encoding="utf-8") as fh:
+                rows = list(csv.DictReader(fh))
+            self.assertEqual([r["behavior"] for r in rows], ["phone_use+suspicious"])
+
+    def test_later_event_of_the_same_person_shares_the_recording(self):
+        from src.events import share_recording
+
+        first = ActiveEvent("phone_use", 1, 10.0, BASE_WALL, 0.9, (0, 0, 1, 1), "s.jpg", "c.mp4")
+        later = ActiveEvent("suspicious", 1, 18.0, BASE_WALL, 0.9, (0, 0, 1, 1))
+        other_person = ActiveEvent("suspicious", 2, 18.0, BASE_WALL, 0.9, (0, 0, 1, 1))
+        too_late = ActiveEvent("sleeping", 1, 40.0, BASE_WALL, 0.9, (0, 0, 1, 1))
+        active = [first, later, other_person, too_late]
+        self.assertTrue(share_recording(later, active, 15.0))
+        self.assertEqual((later.snapshot_path, later.clip_path), ("s.jpg", "c.mp4"))
+        self.assertFalse(share_recording(other_person, active, 15.0))
+        self.assertFalse(share_recording(too_late, active, 15.0))  # the clip is long over
+
+    def test_overlapping_events_of_one_person_merge_for_video_analysis(self):
+        from src.events import merge_overlapping
+
+        merged = merge_overlapping(
+            [
+                self._finished("suspicious", 3, 9, ""),
+                self._finished("phone_use", 1, 5, ""),
+                self._finished("sleeping", 20, 25, ""),
+            ]
+        )
+        self.assertEqual([m.behavior for m in merged], ["phone_use+suspicious", "sleeping"])
+        self.assertEqual(merged[0].duration_s, 8.0)
+
+    def test_merged_row_keeps_each_events_own_duration(self):
+        mgr = EventManager(onset_s={"head_motion": 0.5}, release_s=0.5, cooldown_s=1.0)
+        mgr.update(ACTIVE, 0.0, wall_at(0), BBOX)
+        mgr.update(ACTIVE, 0.6, wall_at(0.6), BBOX)
+        mgr.update({}, 1.2, wall_at(1.2), BBOX)
+        _, finished = mgr.update({}, 1.8, wall_at(1.8), BBOX)
+        self.assertEqual(finished[0].meta["durations"], {"head_motion": 1.8})
+
+        from src.events import merge_overlapping
+
+        a = self._finished("phone_use", 1, 13, "")
+        a.meta = {"durations": {"phone_use": 12.0}}
+        b = self._finished("suspicious", 3, 11.4, "")
+        b.meta = {"durations": {"suspicious": 8.4}}
+        (merged,) = merge_overlapping([a, b])
+        self.assertEqual(merged.meta["durations"], {"phone_use": 12.0, "suspicious": 8.4})
+
+
 class TestRecorder(unittest.TestCase):
     def test_snapshot_and_clip_files(self):
         with tempfile.TemporaryDirectory() as tmp:

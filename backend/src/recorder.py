@@ -45,7 +45,7 @@ class Recorder:
         post_roll_s: float = 3.0,
         fps_hint: float = 30.0,
         enabled: bool = True,
-        max_clip_s: float = 15.0,
+        max_clip_s: float = 30.0,
         snapshot_coalesce_s: float = 2.0,
         on_clip_written=None,
     ) -> None:

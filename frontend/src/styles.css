@@ -1538,16 +1538,20 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
 .log-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .log-table th, .log-table td { text-align: left; padding: 10px 18px; white-space: nowrap; vertical-align: middle; }
 /* Fixed column shares so the table spans the full width evenly
-   (Time, Behavior, Track, Duration, Confidence, Media, Action). */
-.log-table { table-layout: fixed; min-width: 980px; }
+   (select, Time, Behavior, Track, Duration, Confidence, Suspicious, Media, Action;
+   all fixed px so no column is squeezed; width:100% lets the table stretch
+   and spread any extra space when the screen is wider). */
+.log-table { table-layout: fixed; min-width: 1198px; }
 .log-table th:nth-child(1) { width: 48px; }
-.log-table th:nth-child(2) { width: 13%; }
-.log-table th:nth-child(3) { width: 19%; }
-.log-table th:nth-child(4) { width: 8%; }
-.log-table th:nth-child(5) { width: 10%; }
-.log-table th:nth-child(6) { width: 17%; }
-.log-table th:nth-child(7) { width: 21%; }
-.log-table th:nth-child(8) { width: 10%; }
+.log-table th:nth-child(2) { width: 110px; }
+.log-table th:nth-child(3) { width: 200px; }
+.log-table th:nth-child(4) { width: 110px; }
+.log-table th:nth-child(5) { width: 190px; }
+.log-table th:nth-child(6) { width: 130px; }
+.log-table th:nth-child(7) { width: 110px; }
+.log-table th:nth-child(8) { width: 210px; } /* thumbnail + Clip pill side by side */
+.log-table th:nth-child(9) { width: 90px; } /* delete button */
+.log-table td.event-links { overflow: visible; text-overflow: clip; }
 .log-table th.log-select, .log-table td.log-select { padding-right: 0; text-overflow: clip; }
 .log-table .log-select input { display: block; margin: 0; cursor: pointer; }
 .log-table .log-select input:disabled { cursor: not-allowed; opacity: 0.4; }

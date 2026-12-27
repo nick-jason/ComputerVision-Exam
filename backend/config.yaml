@@ -99,7 +99,7 @@ recording:                     # (M4 active)
   post_roll_s: 3
   save_clips: true
   save_snapshots: true
-  max_clip_s: 15               # total clip length incl. pre-roll; the log keeps full start/end
+  max_clip_s: 30             # total clip length incl. pre-roll; the log keeps full start/end
   snapshot_coalesce_s: 2.0     # reuse one snapshot for alerts within this window
 
 alerts:                        # (M4 active; webhooks need .env, see .env.example)

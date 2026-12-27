@@ -28,9 +28,9 @@ from app import _apply_pipeline_result, evaluate_behaviors
 
 from ..alerts import Alerter
 from ..behaviors.suspicious import SuspicionScorer
-from ..events import EventManager
+from ..events import EventManager, share_recording
 from ..logger import EventLogger
-from ..overlay import draw_phone_boxes, draw_pose
+from ..overlay import describe_tags, draw_phone_boxes, draw_pose
 from ..recorder import Recorder
 from ..seats import SeatMap, parse_seats
 from ..tracking import TrackManager
@@ -51,10 +51,14 @@ def decode_jpeg(data: bytes) -> Optional[np.ndarray]:
     return frame
 
 
-def _serialize_person(det, tags: str, seat: Optional[str] = None) -> dict[str, Any]:
+def _serialize_person(
+    det, tags: str, seat: Optional[str] = None, score: int = 0
+) -> dict[str, Any]:
     return {
         "track_id": int(det.track_id) if det.track_id is not None else None,
         "seat": seat,
+        "score": int(score),
+        "activity": describe_tags(tags),
         "bbox": [round(float(v)) for v in det.bbox[:4]],
         "conf": round(float(det.conf), 4),
         "tags": tags,
@@ -127,7 +131,7 @@ class FrameService:
             pre_roll_s=float(recording_cfg.get("pre_roll_s", 5.0)),
             post_roll_s=float(recording_cfg.get("post_roll_s", 3.0)),
             enabled=self.record_enabled and (self.save_snapshots or self.save_clips),
-            max_clip_s=float(recording_cfg.get("max_clip_s", 15.0)),
+            max_clip_s=float(recording_cfg.get("max_clip_s", 30.0)),
             snapshot_coalesce_s=float(recording_cfg.get("snapshot_coalesce_s", 2.0)),
             on_clip_written=self._enqueue_clip_upload
             if storage_queue is not None
@@ -300,6 +304,7 @@ class FrameService:
                 det,
                 annotations.get(int(det.track_id), "") if det.track_id is not None else "",
                 seats.get(int(det.track_id)) if det.track_id is not None else None,
+                suspicious_by_track.get(int(det.track_id), 0) if det.track_id is not None else 0,
             )
             for det in result.poses
         ]
@@ -363,6 +368,8 @@ class FrameService:
         draw_phone_boxes(record_frame, self._phone_boxes)
         self.recorder.add_frame(record_frame, frame_time)
         for event in started:
+            if share_recording(event, self.event_manager.active_events.values(), self.recorder.max_clip_s):
+                continue  # same person, same moment: one snapshot, one clip
             if self.save_snapshots:
                 event.snapshot_path = self.recorder.save_snapshot(
                     record_frame,
@@ -388,7 +395,7 @@ class FrameService:
         for record in finished:
             self.event_logger.log(record)
         if not self.recorder.is_recording:
-            self.event_logger.flush_pending_groups()
+            self.event_logger.flush_pending_groups(self.event_manager.open_clips())
 
     # ---------------------------------------------------------------- misc
 

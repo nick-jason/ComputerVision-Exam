@@ -11,10 +11,13 @@ export interface Seat {
 export interface EventMeta {
   seat?: string;
   reason?: string; // why a "suspicious" event fired
+  durations?: Record<string, number>; // seconds per behavior, kept when rows merge
 }
 
 export interface Person {
   seat?: string | null;
+  score?: number; // suspicious score 0-100
+  activity?: string; // what they are doing, e.g. "Phone use, Talking"
   track_id: number | null;
   bbox: [number, number, number, number];
   conf: number;
