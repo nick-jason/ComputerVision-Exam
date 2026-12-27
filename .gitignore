@@ -8,9 +8,10 @@ events/
 venv/
 runs/
 data/
-web/node_modules/
-web/dist/
+frontend/node_modules/
+frontend/dist/
 .opencode/
 opencode.json
 PANDUAN_TRAINING.md
 OPTIMIZATION_PLAN.md
+datasets/
