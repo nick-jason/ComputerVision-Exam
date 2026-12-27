@@ -8,8 +8,9 @@ import shutil
 import sys
 import threading
 from pathlib import Path
+from typing import Collection
 
-from .events import FinishedEvent
+from .events import FinishedEvent, merge_events
 
 CSV_FIELDS = [
     "timestamp",
@@ -75,36 +76,22 @@ class EventLogger:
             return
         self._write_record(record)
 
-    def flush_pending_groups(self) -> int:
-        """Write all buffered clip groups as merged rows. Returns group count."""
+    def flush_pending_groups(self, open_clips: Collection[str] = ()) -> int:
+        """Write buffered clip groups as merged rows. Returns group count.
+
+        A group whose clip is still used by an active event (``open_clips``)
+        stays buffered: writing it now would log the later event as a second
+        row with the same clip. Pass nothing at shutdown to write everything."""
         with self._lock:
-            groups = list(self._pending_groups.values())
-            self._pending_groups.clear()
+            ready = [path for path in self._pending_groups if path not in open_clips]
+            groups = [self._pending_groups.pop(path) for path in ready]
         for group in groups:
             self._write_record(self._merge(group))
         return len(groups)
 
     @staticmethod
     def _merge(group: list[FinishedEvent]) -> FinishedEvent:
-        if len(group) == 1:
-            return group[0]
-        started = min(r.started_wall for r in group)
-        ended = max(r.ended_wall for r in group)
-        longest = max(group, key=lambda r: r.duration_s)
-        snapshot = next((r.snapshot_path for r in group if r.snapshot_path), "")
-        return FinishedEvent(
-            behavior="+".join(sorted({r.behavior for r in group})),
-            track_id=int(group[0].track_id),
-            started_wall=started,
-            ended_wall=ended,
-            duration_s=(ended - started).total_seconds(),
-            confidence=max(float(r.confidence) for r in group),
-            bbox=longest.bbox,
-            snapshot_path=snapshot,
-            clip_path=group[0].clip_path,
-            suspicious_score=max(int(r.suspicious_score) for r in group),
-            meta={k: v for r in group for k, v in r.meta.items()},
-        )
+        return merge_events(group)
 
     def _write_record(self, record: FinishedEvent) -> None:
         timestamp = record.started_wall.isoformat(timespec="seconds")

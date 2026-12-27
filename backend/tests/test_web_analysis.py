@@ -89,7 +89,8 @@ class TestAnalyzeVideoFile(unittest.TestCase):
             self.assertGreaterEqual(summary["duration_s"], 2.8)
             self.assertTrue(payloads, "expected at least one finished event")
             self.assertEqual(collected, payloads)
-            behaviors = {p["behavior"] for p in payloads}
+            # Overlapping events of one person come out as one row ("a+b").
+            behaviors = {b for p in payloads for b in p["behavior"].split("+")}
             self.assertTrue(behaviors & {"body_motion", "head_motion"}, behaviors)
             self.assertIn("body_motion", summary["by_behavior"])
 

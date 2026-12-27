@@ -17,7 +17,7 @@ const KPT_CONF = 0.3;
 const COLOR_LEFT = "#1e90ff";
 const COLOR_RIGHT = "#ff901e";
 const COLOR_CENTER = "#50dc50";
-const COLOR_BOX = "#00c800";
+const COLOR_LEVEL = { low: "#22c55e", mid: "#facc15", high: "#ef4444" };
 const COLOR_PHONE = "#ffdc00";
 const COLOR_SEAT = "#b48cff";
 
@@ -39,8 +39,9 @@ function drawLabel(
   x: number,
   y: number,
   background: string,
+  font = "14px system-ui, sans-serif",
 ): void {
-  ctx.font = "14px system-ui, sans-serif";
+  ctx.font = font;
   const tw = ctx.measureText(text).width;
   const labelY = Math.max(18, y - 6);
   ctx.fillStyle = background;
@@ -72,13 +73,18 @@ export function drawResult(ctx: CanvasRenderingContext2D, result: FrameResult): 
 
   for (const person of result.people ?? []) {
     const [x1, y1, x2, y2] = person.bbox;
-    ctx.strokeStyle = COLOR_BOX;
-    ctx.lineWidth = thickness;
+    // Green below half the alert threshold, yellow up to it, red (thicker) from it.
+    const score = person.score ?? 0;
+    const limit = result.suspicious_threshold ?? 50;
+    const level = score >= limit ? "high" : score >= limit / 2 ? "mid" : "low";
+    const color = COLOR_LEVEL[level];
+    ctx.strokeStyle = color;
+    ctx.lineWidth = level === "high" ? thickness * 2 : thickness;
     ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
 
-    const ident = person.seat ?? (person.track_id !== null ? `#${person.track_id}` : "det");
-    const label = person.tags ? `${ident} ${person.conf.toFixed(2)} ${person.tags}` : `${ident} ${person.conf.toFixed(2)}`;
-    drawLabel(ctx, label, x1, y1 - 6, COLOR_BOX);
+    const who = person.seat ?? (person.track_id !== null ? `#${person.track_id}` : "det");
+    const label = [who, String(score), person.activity].filter(Boolean).join(" · ");
+    drawLabel(ctx, label, x1, y1 - 6, color, "bold 15px system-ui, sans-serif");
 
     ctx.lineWidth = thickness;
     for (const [a, b] of SKELETON_EDGES) {

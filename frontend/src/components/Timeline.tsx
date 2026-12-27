@@ -1,4 +1,4 @@
-import { behaviorLabel } from "../lib/behaviors";
+import { behaviorLabel, durationLines } from "../lib/behaviors";
 import { who } from "../lib/seats";
 import type { AnalysisEvent } from "../types";
 
@@ -22,7 +22,11 @@ export function Timeline({ events }: { events: AnalysisEvent[]; totalS?: number 
                 <span className="behavior-badge">{behaviorLabel(e.behavior)}</span>
               </td>
               <td>{who(e)}</td>
-              <td>{e.duration_s.toFixed(1)} s</td>
+              <td>
+                {durationLines(e).map((line) => (
+                  <div key={line}>{line}</div>
+                ))}
+              </td>
             </tr>
           ))}
         </tbody>

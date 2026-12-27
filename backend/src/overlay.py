@@ -49,12 +49,48 @@ def _draw_label(
     org: tuple[int, int],
     color: tuple[int, int, int],
     font_scale: float = 0.45,
+    text_thickness: int = 1,
 ) -> None:
-    (tw, th), base = cv2.getTextSize(text, _FONT, font_scale, 1)
+    (tw, th), base = cv2.getTextSize(text, _FONT, font_scale, text_thickness)
     x, y = org
     y = max(th + base + 2, y)
     cv2.rectangle(frame, (x, y - th - base - 4), (x + tw + 8, y), color, -1)
-    cv2.putText(frame, text, (x + 4, y - base - 2), _FONT, font_scale, (0, 0, 0), 1, cv2.LINE_AA)
+    cv2.putText(frame, text, (x + 4, y - base - 2), _FONT, font_scale, (0, 0, 0), text_thickness, cv2.LINE_AA)
+
+
+# What each overlay tag means, for the clear label above a person's box.
+TAG_LABELS = {
+    "HEAD": "Head moving",
+    "BODY": "Moving",
+    "HAND": "Hand to body",
+    "PHONE": "Phone use",
+    "TALK": "Talking",
+    "SLEEP": "Sleeping",
+    "WALK": "Walking",
+    "TURN": "Head turned",
+    "LEAN": "Leaning",
+    "HIDDEN": "Hands hidden",
+    "STAND": "Standing up",
+    "RAISE": "Hand raised",
+    "BUDS": "Earbuds",
+    "WATCH": "Smartwatch",
+    "INTERACT": "Interacting",
+}
+
+# Box color by suspicious level (BGR): green = fine, yellow = rising, red = suspicious.
+LEVEL_COLORS = {"low": (94, 197, 34), "mid": (21, 204, 250), "high": (68, 68, 239)}
+
+
+def describe_tags(tags: str) -> str:
+    """"PHONE TALK" -> "Phone use, Talking" (unknown tags are kept as they are)."""
+    return ", ".join(TAG_LABELS.get(tag, tag) for tag in tags.split())
+
+
+def score_level(score: float, threshold: float = 50.0) -> str:
+    """low below half the threshold, mid up to the threshold, high from the threshold."""
+    if score >= threshold:
+        return "high"
+    return "mid" if score >= threshold / 2 else "low"
 
 
 def draw_pose(
@@ -64,11 +100,17 @@ def draw_pose(
     show_ids: bool = True,
     show_keypoints: bool = True,
     annotations: dict[int, str] | None = None,
+    labels: dict[int, str] | None = None,
+    box_colors: dict[int, tuple[int, int, int]] | None = None,
+    thick_ids: set[int] | None = None,
 ) -> np.ndarray:
     """Draw boxes, track IDs, skeleton edges and keypoints in place.
 
     ``annotations`` optionally maps track ID to a short behavior tag shown in
     the box label, e.g. ``{3: "HEAD HAND"}`` renders as ``#3 0.91 HEAD HAND``.
+    ``labels`` replaces that whole label text per track ID, ``box_colors`` sets the
+    box/label color per track ID and ``thick_ids`` draws those boxes thicker
+    (used by the web app's score view; the desktop app passes none of these).
     """
     if not detections:
         return frame
@@ -79,16 +121,23 @@ def draw_pose(
 
     for det in detections:
         x1, y1, x2, y2 = (int(round(v)) for v in det.bbox)
-        cv2.rectangle(frame, (x1, y1), (x2, y2), COLOR_BOX, thickness)
+        tid = int(det.track_id) if det.track_id is not None else None
+        color = (box_colors or {}).get(tid, COLOR_BOX) if tid is not None else COLOR_BOX
+        thick = tid is not None and tid in (thick_ids or ())
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness * 2 if thick else thickness)
 
         if show_ids:
             ident = f"#{det.track_id}" if det.track_id is not None else "det"
             label = f"{ident} {det.conf:.2f}"
-            if annotations and det.track_id is not None:
-                tag = annotations.get(int(det.track_id))
+            if annotations and tid is not None:
+                tag = annotations.get(tid)
                 if tag:
                     label = f"{label} {tag}"
-            _draw_label(frame, label, (x1, y1 - 6), COLOR_BOX)
+            if labels and tid is not None and tid in labels:
+                # The clear label: bigger and bold so it reads in a video.
+                _draw_label(frame, labels[tid], (x1, y1 - 6), color, font_scale=0.6, text_thickness=2)
+            else:
+                _draw_label(frame, label, (x1, y1 - 6), color)
 
         pts = det.keypoints
         for a, b in SKELETON_EDGES:
