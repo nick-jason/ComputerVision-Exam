@@ -173,23 +173,25 @@ def stand_up(
     samples = state.window(window_s)
     if len(samples) < 2:
         return BehaviorResult(False, 0.0, "insufficient history")
-    levels: list[float] = []
-    sc = None
+    heights: list[float] = []  # shoulder midpoint y, pixels
+    widths: list[float] = []
     for sample in samples:
         left_s = point(sample.keypoints, LEFT_SHOULDER, kpt_conf)
         right_s = point(sample.keypoints, RIGHT_SHOULDER, kpt_conf)
         scale = shoulder_width(sample.keypoints, kpt_conf)
         if left_s is None or right_s is None or not scale:
             continue
-        levels.append(float(((left_s + right_s) / 2.0)[1]) / scale)
-        sc = scale
-    if len(levels) < 2 or not sc:
+        heights.append(float(((left_s + right_s) / 2.0)[1]))
+        widths.append(float(scale))
+    if len(heights) < 2:
         return BehaviorResult(False, 0.0, "shoulders not visible")
     span = samples[-1].timestamp - samples[0].timestamp
     if span < 0.6 * float(window_s):
         return BehaviorResult(False, 0.0, "insufficient history")
     # Image y grows downward: seated = larger y, standing = smaller y.
-    rise = max(levels) - levels[-1]
+    # One scale for the whole window: dividing each frame's y by its own width
+    # made a seated person who only turned look like they had risen.
+    rise = (max(heights) - heights[-1]) / float(np.median(widths))
     return BehaviorResult(
         rise > float(rise_threshold),
         float(rise),

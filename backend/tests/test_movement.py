@@ -133,6 +133,14 @@ class TestStandUp(unittest.TestCase):
         samples = [(i * 0.25, make_detection()) for i in range(21)]
         self.assertFalse(stand_up(build_state(samples)).active)
 
+    def test_seated_turning_not_standing(self):
+        # Low in the frame, only the shoulder width changes (turned, then facing).
+        turned = make_detection((0, 390), overrides={5: (110, 500), 6: (190, 500)})
+        facing = make_detection((0, 390))
+        samples = [(i * 0.25, turned if i < 11 else facing) for i in range(21)]
+        result = stand_up(build_state(samples))
+        self.assertFalse(result.active, result.detail)
+
     def test_small_rise_ignored(self):
         result = stand_up(build_state(self._samples(rise_px=30.0)))
         self.assertFalse(result.active, result.detail)

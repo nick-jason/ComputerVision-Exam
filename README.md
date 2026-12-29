@@ -150,7 +150,7 @@ All models live in `models/`:
 | File | Used for | How to get it |
 |---|---|---|
 | `yolo26n-pose.pt` | People and skeletons | Downloaded automatically on first run |
-| `yolo26n.pt` | Phone detection | Downloaded automatically on first run |
+| `yolo26s.pt` | Phone detection | Downloaded automatically on first run |
 | `face_landmarker.task` | Talking (mouth landmarks) | **Download it yourself** (below) |
 | `*-<imgsz>-fp16.onnx`, `*-<imgsz>.engine` | Optional faster inference (same models, exported) | `python tools/export_onnx.py` / `tools/export_engines.py` (see [Speed settings](#speed-settings-inference)) |
 
@@ -396,7 +396,7 @@ so restart the app after editing it.
 | `async` | `true` | Models run on a background thread, so the window never waits for them. |
 | `cudnn_benchmark` | `false` | `false` starts fast. `true` spends about a minute tuning on startup, then runs faster; worth it for long sessions. |
 | `warmup` | `false` | `true` warms the models up before the window opens, which delays opening it. |
-| `imgsz` / `detect_imgsz` | `640` / `960` | Model input sizes for people and phones. Lower is faster but less accurate. |
+| `imgsz` / `detect_imgsz` | `640` / `1280` | Model input sizes for people and phones. Lower is faster but less accurate. |
 | `detect_every_n` | `2` | Run the phone detector every N frames. |
 | `face_hz` / `max_face_tracks` | `15` / `2` | How often, and for how many people, the face model runs. |
 
@@ -413,7 +413,7 @@ python tools/export_onnx.py --fp32           # CPU/compat fallback export
 ```
 
 This creates `models/yolo26n-pose-640-fp16.onnx` and
-`models/yolo26n-960-fp16.onnx` (at the configured `imgsz` / `detect_imgsz`).
+`models/yolo26s-1280-fp16.onnx` (at the configured `imgsz` / `detect_imgsz`).
 Both apps use them automatically when present; if one can't be loaded, the
 `.pt` model is used instead. **To stop using them:** delete the `.onnx` files.
 On the development machine (RTX 3050 Laptop) pose inference measured ~41 ms
@@ -431,7 +431,7 @@ python tools/export_engines.py               # one-time, a few minutes per model
 python tools/export_engines.py --only pose   # or just one model
 ```
 
-This creates `models/yolo26n-pose-640.engine` and `models/yolo26n-960.engine`.
+This creates `models/yolo26n-pose-640.engine` and `models/yolo26s-1280.engine`.
 Both apps use them automatically on the GPU when their size matches `imgsz` /
 `detect_imgsz`. If an engine can't be loaded, the `.pt` model is used instead.
 

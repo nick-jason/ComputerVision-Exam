@@ -262,18 +262,25 @@ class TestNoDuplicateRows(unittest.TestCase):
                 rows = list(csv.DictReader(fh))
             self.assertEqual([r["behavior"] for r in rows], ["phone_use+suspicious"])
 
-    def test_later_event_of_the_same_person_shares_the_recording(self):
-        from src.events import share_recording
+    def test_snapshot_is_shared_only_within_one_clip(self):
+        from src.events import share_snapshot
 
         first = ActiveEvent("phone_use", 1, 10.0, BASE_WALL, 0.9, (0, 0, 1, 1), "s.jpg", "c.mp4")
-        later = ActiveEvent("suspicious", 1, 18.0, BASE_WALL, 0.9, (0, 0, 1, 1))
-        other_person = ActiveEvent("suspicious", 2, 18.0, BASE_WALL, 0.9, (0, 0, 1, 1))
-        too_late = ActiveEvent("sleeping", 1, 40.0, BASE_WALL, 0.9, (0, 0, 1, 1))
-        active = [first, later, other_person, too_late]
-        self.assertTrue(share_recording(later, active, 15.0))
-        self.assertEqual((later.snapshot_path, later.clip_path), ("s.jpg", "c.mp4"))
-        self.assertFalse(share_recording(other_person, active, 15.0))
-        self.assertFalse(share_recording(too_late, active, 15.0))  # the clip is long over
+        joined = ActiveEvent("suspicious", 1, 11.0, BASE_WALL, 0.9, (0, 0, 1, 1), "", "c.mp4")
+        new_clip = ActiveEvent("sleeping", 1, 30.0, BASE_WALL, 0.9, (0, 0, 1, 1), "", "d.mp4")
+        active = [first, joined, new_clip]
+        self.assertTrue(share_snapshot(joined, active))
+        self.assertEqual(joined.snapshot_path, "s.jpg")
+        self.assertFalse(share_snapshot(new_clip, active))
+
+    def test_repeated_behavior_adds_up_its_durations(self):
+        from src.events import merge_events
+
+        group = [self._finished(b, s, e, "c.mp4") for b, s, e in
+                 (("phone_use", 0, 5), ("sleeping", 1, 20), ("phone_use", 10, 13))]
+        for record in group:
+            record.meta = {"durations": {record.behavior: record.duration_s}}
+        self.assertEqual(merge_events(group).meta["durations"], {"phone_use": 8.0, "sleeping": 19.0})
 
     def test_overlapping_events_of_one_person_merge_for_video_analysis(self):
         from src.events import merge_overlapping

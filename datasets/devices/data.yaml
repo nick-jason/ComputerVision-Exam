@@ -1,6 +1,7 @@
-path: datasets/devices
+path: C:/Users/VICTUS/Documents/Main/Learning AI/LiveComputerVision/datasets/devices
 train: images/train
 val: images/val
+test: images/test
 
 names:
   0: cell phone

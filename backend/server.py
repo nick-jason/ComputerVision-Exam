@@ -278,6 +278,8 @@ def build_pipeline(config: dict) -> PipelineEngine:
             imgsz=int(inference_cfg.get("detect_imgsz", 960)),
             conf=float(inference_cfg.get("detect_conf", 0.10)),
             iou=float(inference_cfg.get("iou", 0.7)),
+            # Resolve classes by name (like app.py); without it a custom model keeps the COCO id 67 filter.
+            labels=tuple(inference_cfg.get("detect_labels") or ()) or None,
             quantize=quantize_cfg,
         )
         if inference_cfg.get("warmup", False):

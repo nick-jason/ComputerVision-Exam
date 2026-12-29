@@ -45,22 +45,15 @@ class FinishedEvent:
     meta: dict = field(default_factory=dict)
 
 
-def share_recording(event: ActiveEvent, active, max_age_s: float) -> bool:
-    """Give a new event the snapshot and clip of the same person's other active event.
+def share_snapshot(event: ActiveEvent, active) -> bool:
+    """Reuse the snapshot of another event in the same clip. Returns True when shared.
 
-    One person doing two things at once (phone use, then a suspicious episode a
-    few seconds later) is one moment: it gets one snapshot, one clip and, in the
-    log, one row. Only events started within ``max_age_s`` share, so a clip
-    whose time has long passed is not reused. Returns True when shared."""
+    Call after ``Recorder.start_clip``, which returns the same path only while that
+    clip is still recording: one moment, one clip, one picture, one log row."""
     for other in active:
-        if other is event or other.track_id != event.track_id:
-            continue
-        if not (other.clip_path or other.snapshot_path):
-            continue
-        if event.started_perf - other.started_perf > max_age_s:
-            continue
-        event.snapshot_path, event.clip_path = other.snapshot_path, other.clip_path
-        return True
+        if other is not event and event.clip_path and other.clip_path == event.clip_path and other.snapshot_path:
+            event.snapshot_path = other.snapshot_path
+            return True
     return False
 
 
@@ -72,6 +65,10 @@ def merge_events(group: list[FinishedEvent]) -> FinishedEvent:
     started = min(r.started_wall for r in group)
     ended = max(r.ended_wall for r in group)
     longest = max(group, key=lambda r: r.duration_s)
+    durations: dict[str, float] = {}
+    for record in group:
+        for behavior, seconds in record.meta.get("durations", {}).items():
+            durations[behavior] = round(durations.get(behavior, 0.0) + seconds, 1)
     return FinishedEvent(
         behavior="+".join(sorted({b for r in group for b in r.behavior.split("+")})),
         track_id=int(group[0].track_id),
@@ -86,7 +83,7 @@ def merge_events(group: list[FinishedEvent]) -> FinishedEvent:
         # "durations" keeps every event's own length, so the row shows each one.
         meta={
             **{k: v for r in group for k, v in r.meta.items()},
-            "durations": {b: d for r in group for b, d in r.meta.get("durations", {}).items()},
+            "durations": durations,
         },
     )
 

@@ -46,7 +46,7 @@ from src.behaviors import (
 from src.alerts import Alerter
 from src.capture import FrameSource
 from src.device import configure_torch, describe, resolve_device
-from src.events import EventManager, share_recording
+from src.events import EventManager, share_snapshot
 from src.logger import EventLogger
 from src.models import FaceEngine, ObjectEngine, PoseEngine, engine_path, onnx_path
 from src.pipeline import PipelineEngine, PipelineResult
@@ -787,20 +787,17 @@ def main(argv: list[str] | None = None) -> int:
             # Frame is fully drawn now; the recorder keeps it without copying.
             recorder.add_frame(frame, frame_time)
             for event in started_events:
-                if share_recording(event, event_manager.active_events.values(), recorder.max_clip_s):
-                    alerter.notify(event)  # same person, same moment: one snapshot, one clip
-                    continue
-                if save_snapshots:
+                if save_clips:
+                    event.clip_path = recorder.start_clip(
+                        event.behavior, event.track_id, event.started_perf, event.started_wall
+                    )
+                if save_snapshots and not share_snapshot(event, event_manager.active_events.values()):
                     event.snapshot_path = recorder.save_snapshot(
                         frame,
                         event.behavior,
                         event.track_id,
                         event.started_wall,
                         start_perf=event.started_perf,
-                    )
-                if save_clips:
-                    event.clip_path = recorder.start_clip(
-                        event.behavior, event.track_id, event.started_perf, event.started_wall
                     )
                 alerter.notify(event)
             if event_logger is not None:

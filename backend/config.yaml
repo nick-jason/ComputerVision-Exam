@@ -11,7 +11,7 @@ inference:                     # (M1)
   device: auto                 # auto | cuda | cpu
   imgsz: 640
   model_pose: models/yolo26n-pose.pt
-  model_detect: models/yolo26n.pt        # (M3) cell-phone detector
+  model_detect: models/yolo26s.pt        # (M3) cell-phone detector ("s": finds phones "n" misses)
   detect_labels: [cell phone, earbuds, smartwatch]  # resolved against the model's own class names
   face_task: models/face_landmarker.task # (M3) MediaPipe face landmarks
   conf: 0.25
@@ -26,7 +26,7 @@ inference:                     # (M1)
   # imgsz, in this order: TensorRT <stem>-<imgsz>.engine (CUDA, tools/export_engines.py),
   # then ONNX <stem>-<imgsz>-fp16.onnx / -fp32.onnx (portable, tools/export_onnx.py).
   # No files present = .pt as below. See OPTIMIZATION_PLAN.md.
-  detect_imgsz: 960            # (M3) phone detector size (phones are small)
+  detect_imgsz: 1280           # (M3) phone detector size (phones are small)
   detect_every_n: 2            # (M3) phone detector cadence on GPU
   face_hz: 15                  # (M3) face-landmark cadence
   max_face_tracks: 2           # (M3) face landmarks for at most this many tracks
