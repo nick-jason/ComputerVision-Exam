@@ -7,7 +7,11 @@ export function loadSeats(): Seat[] {
     const raw: unknown = JSON.parse(window.localStorage.getItem(KEY) ?? "[]");
     if (!Array.isArray(raw)) return [];
     return (raw as Seat[]).filter(
-      (s) => typeof s?.name === "string" && Array.isArray(s.rect) && s.rect.length === 4,
+      (s) =>
+        typeof s?.name === "string" &&
+        Array.isArray(s.rect) &&
+        s.rect.length === 4 &&
+        (s.quad === undefined || (Array.isArray(s.quad) && s.quad.length === 4 && s.quad.every(Array.isArray))),
     );
   } catch {
     return [];
@@ -22,7 +26,11 @@ export function saveSeats(seats: Seat[]): void {
   }
 }
 
-const trimmed = (seats: Seat[]): Seat[] => seats.map((s) => ({ ...s, name: s.name.trim() }));
+export function corners({ rect: [x1, y1, x2, y2], quad }: Seat): [number, number][] {
+  return quad ?? [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+}
+
+const trimmed =(seats: Seat[]): Seat[] => seats.map((s) => ({ ...s, name: s.name.trim() }));
 
 export function seatsMessage(seats: Seat[]): string {
   return JSON.stringify({ type: "seats", seats: trimmed(seats) });

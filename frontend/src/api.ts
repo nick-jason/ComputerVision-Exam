@@ -1,4 +1,4 @@
-import type { AnalysisJob, EventRow, Seat, User } from "./types";
+import type { AnalysisJob, EventRow, Seat, User, Verdict } from "./types";
 
 // Same-origin by default (Vite proxy in dev, FastAPI static serving in prod).
 // Set VITE_API_BASE_URL / VITE_WS_URL when hosting the frontend separately
@@ -184,6 +184,45 @@ export async function deleteAnalysis(id: string): Promise<void> {
   });
   if (!response.ok) {
     throw new Error(await errorDetail(response, `Could not delete analysis (${response.status})`));
+  }
+}
+
+export async function sendFeedback(
+  id: string,
+  body: { verdict: Verdict; index: number } | { verdict: "missed"; time_s: number; note: string },
+): Promise<{ frame: boolean }> {
+  const response = await fetch(`${API_BASE}/api/analysis/${encodeURIComponent(id)}/feedback`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Could not save feedback (${response.status})`));
+  }
+  return (await response.json()) as { frame: boolean };
+}
+
+export async function sendEventFeedback(id: string, verdict: Verdict): Promise<{ frame: boolean }> {
+  const response = await fetch(`${API_BASE}/api/events/${encodeURIComponent(id)}/feedback`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ verdict }),
+  });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Could not save feedback (${response.status})`));
+  }
+  return (await response.json()) as { frame: boolean };
+}
+
+export async function sendLiveMissed(frame: Blob, note: string): Promise<void> {
+  const body = new FormData();
+  body.append("file", frame, "frame.jpg");
+  body.append("note", note);
+  const response = await fetch(`${API_BASE}/api/feedback/live`, { method: "POST", credentials: "include", body });
+  if (!response.ok) {
+    throw new Error(await errorDetail(response, `Could not save feedback (${response.status})`));
   }
 }
 

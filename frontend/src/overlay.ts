@@ -1,3 +1,4 @@
+import { corners } from "./lib/seats";
 import type { FrameResult } from "./types";
 
 // COCO-17 skeleton edges (mirrors SKELETON_EDGES in src/models.py).
@@ -53,11 +54,14 @@ function drawLabel(
 function drawSeats(ctx: CanvasRenderingContext2D, result: FrameResult): void {
   const { width, height } = ctx.canvas;
   for (const seat of result.seats ?? []) {
-    const [x1, y1, x2, y2] = seat.rect;
+    const points = corners(seat);
     ctx.strokeStyle = COLOR_SEAT;
     ctx.lineWidth = 2;
-    ctx.strokeRect(x1 * width, y1 * height, (x2 - x1) * width, (y2 - y1) * height);
-    drawLabel(ctx, seat.name, x1 * width, y2 * height, COLOR_SEAT);
+    ctx.beginPath();
+    for (const [x, y] of points) ctx.lineTo(x * width, y * height);
+    ctx.closePath();
+    ctx.stroke();
+    drawLabel(ctx, seat.name, points[3][0] * width, points[3][1] * height, COLOR_SEAT);
   }
 }
 

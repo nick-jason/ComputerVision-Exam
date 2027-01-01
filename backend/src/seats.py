@@ -1,7 +1,9 @@
 """Seat zones: name each tracked person after the seat box they sit in.
 
 A seat is ``{"name": str, "rect": [x1, y1, x2, y2]}`` with the rect given as
-fractions (0-1) of the frame, so it survives any camera resolution. A person is
+fractions (0-1) of the frame, so it survives any camera resolution. A seat whose
+corners were dragged also has ``"quad": [[x, y] * 4]``; its rect is then the
+quad's bounding box. A person is
 bound to a seat once their shoulders stay inside it, and stays bound until
 they are away from it for a while, so the name (and their suspicious score)
 carries over when the tracker hands out a new ID.
@@ -13,6 +15,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
+import cv2
 import numpy as np
 
 from .geometry import LEFT_SHOULDER, RIGHT_SHOULDER, point
@@ -34,18 +37,30 @@ def parse_seats(raw: Any) -> list[dict]:
         if not name or len(name) > MAX_NAME_LEN or name in names:
             raise ValueError(f"Seat names must be unique and 1-{MAX_NAME_LEN} characters.")
         names.add(name)
+        quad = None
         try:
-            x1, y1, x2, y2 = (float(v) for v in item["rect"])
+            if item.get("quad") is not None:
+                quad = [(float(x), float(y)) for x, y in item["quad"]]
+                if len(quad) != 4:
+                    raise ValueError
+                xs, ys = zip(*quad)
+                x1, y1, x2, y2 = min(xs), min(ys), max(xs), max(ys)
+                values = xs + ys
+            else:
+                x1, y1, x2, y2 = values = tuple(float(v) for v in item["rect"])
         except (KeyError, TypeError, ValueError):
-            raise ValueError(f"Seat {name}: rect needs 4 numbers.") from None
+            raise ValueError(f"Seat {name}: needs a rect of 4 numbers or a quad of 4 points.") from None
         # NaN fails every comparison, so this rejects it too.
-        if not all(0.0 <= v <= 1.0 for v in (x1, y1, x2, y2)):
-            raise ValueError(f"Seat {name}: rect values must be between 0 and 1.")
+        if not all(0.0 <= v <= 1.0 for v in values):
+            raise ValueError(f"Seat {name}: values must be between 0 and 1.")
         x1, x2 = sorted((x1, x2))
         y1, y2 = sorted((y1, y2))
         if x2 - x1 < 0.01 or y2 - y1 < 0.01:
             raise ValueError(f"Seat {name}: the box is too small.")
-        seats.append({"name": name, "rect": [round(v, 4) for v in (x1, y1, x2, y2)]})
+        seat = {"name": name, "rect": [round(v, 4) for v in (x1, y1, x2, y2)]}
+        if quad:
+            seat["quad"] = [[round(x, 4), round(y, 4)] for x, y in quad]
+        seats.append(seat)
     return seats
 
 
@@ -205,6 +220,10 @@ class SeatMap:
         for seat in self.seats:
             if seat["name"] == name:
                 x1, y1, x2, y2 = seat["rect"]
-                dx, dy = (x2 - x1) * margin, (y2 - y1) * margin
-                return x1 - dx <= x <= x2 + dx and y1 - dy <= y <= y2 + dy
+                corners = seat.get("quad") or [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+                shape = np.asarray(corners, dtype=np.float32)
+                # Growing the shape by the margin = pulling the point toward its centre.
+                centre = shape.mean(axis=0)
+                px, py = centre + (np.array([x, y]) - centre) / (1 + 2 * margin)
+                return cv2.pointPolygonTest(shape, (float(px), float(py)), False) >= 0
         return False

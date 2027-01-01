@@ -9,7 +9,7 @@ camera:                        # (M1)
 
 inference:                     # (M1)
   device: auto                 # auto | cuda | cpu
-  imgsz: 640
+  imgsz: 1280                  # pose size; 640 misses the back rows of a classroom
   model_pose: models/yolo26n-pose.pt
   model_detect: models/yolo26s.pt        # (M3) cell-phone detector ("s": finds phones "n" misses)
   detect_labels: [cell phone, earbuds, smartwatch]  # resolved against the model's own class names
@@ -55,12 +55,14 @@ thresholds:                    # (M2 motion/hand rules, M3 phone/talking/interac
   yaw_proxy: 0.35             # head-turn proxy delta that counts as head motion
   # Suspicious score (0-100): each active signal adds points per second, and the
   # total fades. A signal held alone tops out at its rate x suspicious_tau_s.
-  suspicious_weights: {phone_use: 30, earbuds: 30, interaction: 10, sleeping: 10, lean: 8, head_turn: 8, smartwatch: 4}
+  # lean / head_turn score nothing: from a side camera, facing the board reads as turned.
+  suspicious_weights: {phone_use: 30, earbuds: 30, interaction: 10, sleeping: 10, lean: 0, head_turn: 0, smartwatch: 4}
   suspicious_tau_s: 15        # fade speed: without signals the score halves in about 10 s
   suspicious_threshold: 50    # a "suspicious" event starts at this score...
   suspicious_off: 30          # ...and ends when it fades to this
   suspicious_record: [phone_use, earbuds, sleeping]  # also logged by themselves; other rules only tag the overlay
   phone_near: 0.6             # x head size, point-to-box wrist/head distance (M3)
+  phone_use_conf: 0.35        # a fainter phone box is drawn but never counts as phone use
   phone_hold_s: 1.5           # sustained window; needs >=3 near detections (M3)
   talking_cycles: 2           # mouth-open cycles in 3 s (M3; range/peak gates guard precision)
   talking_std: 0.02           # alternative: MAR std above this (M3)

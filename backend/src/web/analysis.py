@@ -263,7 +263,13 @@ def analyze_video_file(
 
     # One row per person per moment: a phone event and the suspicious episode it
     # caused overlap, so they are reported together as "phone_use+suspicious".
-    payloads = [_event_payload(record) for record in merge_overlapping(records)]
+    payloads = []
+    for record in merge_overlapping(records):
+        payload = _event_payload(record)
+        # Middle of the event in the video, where feedback takes its frame.
+        middle = record.started_wall + (record.ended_wall - record.started_wall) / 2
+        payload["meta"]["video_s"] = round((middle - start_wall).total_seconds(), 2)
+        payloads.append(payload)
     if on_event is not None:
         for payload in payloads:
             on_event(payload)

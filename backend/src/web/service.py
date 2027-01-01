@@ -383,6 +383,12 @@ class FrameService:
                     event.started_wall,
                     start_perf=event.started_perf,
                 )
+                if event.snapshot_path:
+                    # The same moment without overlay, for feedback to train on.
+                    clean = Path(self.output_dir) / "clean" / Path(event.snapshot_path).name
+                    if not clean.exists():
+                        clean.parent.mkdir(parents=True, exist_ok=True)
+                        cv2.imwrite(str(clean), frame)
                 if event.snapshot_path and self._storage_queue is not None:
                     self._storage_queue.enqueue(
                         event.snapshot_path,

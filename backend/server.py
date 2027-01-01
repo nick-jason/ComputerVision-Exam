@@ -17,7 +17,7 @@ import uuid
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional
 from urllib.parse import urlparse
 
 from fastapi import (
@@ -32,9 +32,9 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app import _load_model, load_config
 from src.device import configure_torch, describe, resolve_device
@@ -43,6 +43,7 @@ from src.models import FaceEngine, ObjectEngine, PoseEngine
 from src.pipeline import PipelineEngine
 from src.seats import parse_seats, seat_rects
 from src.web.auth import LoginLimiter, User, UserStore, make_user_store
+from src.web import feedback
 from src.web.events_db import PostgresEventWriter
 from src.web.jobs import (
     _db_create_job,
@@ -138,47 +139,61 @@ def _ffmpeg_video_encoder() -> Optional[str]:
     return _FFMPEG_ENCODER
 
 
-def _ffmpeg_transcode_command(ffmpeg: str, source: str, encoder: str) -> list[str]:
+def _ffmpeg_transcode_command(ffmpeg: str, source: str, encoder: str, output: str) -> list[str]:
     # libopenh264 rejects the x264-only -preset/-crf flags; use a bitrate.
     quality = ["-preset", "veryfast", "-crf", "23"] if encoder == "libx264" else ["-b:v", "2M"]
     return [
         ffmpeg, "-v", "error", "-i", source,
         "-an", "-c:v", encoder, *quality,
-        "-movflags", "frag_keyframe+empty_moov+default_base_moof",
-        "-f", "mp4", "-",
+        "-movflags", "+faststart",
+        "-f", "mp4", output,
     ]
 
 
-def _transcode_response(source: str, filename: str) -> Optional[StreamingResponse]:
-    """Stream a transcoded H.264 MP4 from a path/URL; None without ffmpeg."""
+_PLAYBACK_DIR = Path(tempfile.gettempdir()) / "lcv-playback"
+_PLAYBACK_LOCK = threading.Lock()
+_PLAYBACK_MAX_AGE_S = 24 * 3600
+
+
+def _transcode_response(source: str, filename: str) -> Optional[FileResponse]:
+    """An H.264 copy of a path/URL, converted once and served as a file so the
+    browser can seek; None without ffmpeg or if the conversion fails."""
     encoder = _ffmpeg_video_encoder()
     ffmpeg = shutil.which("ffmpeg")
     if not encoder or not ffmpeg:
         return None
-    proc = subprocess.Popen(
-        _ffmpeg_transcode_command(ffmpeg, source, encoder),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
-    if proc.stdout is None:
-        return None
-
-    def generate():
-        try:
-            while True:
-                chunk = proc.stdout.read(64 * 1024)
-                if not chunk:
-                    break
-                yield chunk
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-            proc.stdout.close()
-
-    return StreamingResponse(
-        generate(),
+    # A signed URL's token changes on every request; the object path does not.
+    key = hashlib.sha256(source.split("?")[0].encode()).hexdigest()
+    target = _PLAYBACK_DIR / f"{key}.mp4"
+    # shortcut: one conversion at a time; lock per video if several users wait.
+    with _PLAYBACK_LOCK:
+        if not target.is_file():
+            _PLAYBACK_DIR.mkdir(parents=True, exist_ok=True)
+            for old in _PLAYBACK_DIR.glob("*.mp4"):
+                try:
+                    if time.time() - old.stat().st_mtime > _PLAYBACK_MAX_AGE_S:
+                        old.unlink()
+                except OSError:
+                    pass  # still being sent; a later request removes it
+            partial = target.with_suffix(".part")
+            try:
+                subprocess.run(
+                    _ffmpeg_transcode_command(ffmpeg, source, encoder, str(partial)),
+                    stderr=subprocess.DEVNULL,
+                    check=True,
+                    timeout=900,
+                )
+                partial.replace(target)
+            except (OSError, subprocess.SubprocessError) as exc:
+                partial.unlink(missing_ok=True)
+                # The message would include the signed URL.
+                print(f"[web] video conversion failed: {type(exc).__name__}", file=sys.stderr, flush=True)
+                return None
+    return FileResponse(
+        target,
         media_type="video/mp4",
-        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+        filename=filename,
+        content_disposition_type="inline",
     )
 
 
@@ -189,6 +204,8 @@ def _delete_local(targets: list[Path], owner_dir: Path) -> int:
     for target in dict.fromkeys(targets):
         try:
             resolved = target.resolve()
+            if resolved.parent.name == "snapshots" and resolved.is_relative_to(owner_resolved):
+                (owner_resolved / "clean" / resolved.name).unlink(missing_ok=True)  # its overlay-free copy
             if resolved.is_relative_to(owner_resolved) and resolved.is_file():
                 resolved.unlink(missing_ok=True)
                 deleted += 1
@@ -373,6 +390,13 @@ class LoginRequest(BaseModel):
 
 class QuickLoginRequest(BaseModel):
     account: str  # "owner" | "showcase"
+
+
+class FeedbackIn(BaseModel):
+    verdict: Literal["correct", "wrong", "missed"]
+    index: Optional[int] = Field(None, ge=0)  # which event (correct/wrong)
+    time_s: Optional[float] = Field(None, ge=0, le=1e6, allow_inf_nan=False)  # missed
+    note: str = Field("", max_length=300)
 
 
 def _user_payload(user: User) -> dict:
@@ -605,9 +629,58 @@ def create_app(
         user = current_user(request)
         if user.role != "owner":
             raise HTTPException(status_code=403, detail="events are owner-only")
+        events = _live_events(user, limit)
+        given = feedback.verdicts(state.owner_output_dir / "feedback", "live")
+        for row in events:
+            if row["id"] in given:
+                row["feedback"] = given[row["id"]]
+        return {"events": events}
+
+    @app.post("/api/events/{event_id}/feedback")
+    def event_feedback(event_id: str, body: FeedbackIn, request: Request) -> dict:
+        user = current_user(request)
+        if user.role != "owner":
+            raise HTTPException(status_code=403, detail="feedback is owner-only")
+        if body.verdict == "missed":
+            raise HTTPException(status_code=422, detail="use /api/feedback/live for missed events")
+        row = next((r for r in _live_events(user, 500) if r["id"] == event_id), None)
+        if row is None:
+            raise HTTPException(status_code=404, detail="event not found")
+        import cv2
+
+        name = Path(str(row.get("snapshot_path") or "")).name
+        clean = state.owner_output_dir / "clean" / name
+        frame = cv2.imread(str(clean)) if name and clean.is_file() else None
+        entry = {
+            "index": event_id, "verdict": body.verdict, "behavior": row.get("behavior"),
+            "track_id": row.get("track_id"), "at": _now_iso(),
+        }
+        return {"frame": feedback.save(state.owner_output_dir / "feedback", "live", entry, frame)}
+
+    @app.post("/api/feedback/live")
+    def live_missed(
+        request: Request, file: UploadFile = File(...), note: str = Form(..., max_length=300)
+    ) -> dict:
+        """Something the live analysis missed, with the camera frame the browser took."""
+        user = current_user(request)
+        if user.role != "owner":
+            raise HTTPException(status_code=403, detail="feedback is owner-only")
+        try:
+            data = file.file.read(MAX_FRAME_BYTES + 1)
+        finally:
+            file.file.close()
+        if len(data) > MAX_FRAME_BYTES:
+            raise HTTPException(status_code=413, detail="image too large")
+        frame = decode_jpeg(data)
+        if frame is None:
+            raise HTTPException(status_code=422, detail="could not read the image")
+        entry = {"verdict": "missed", "note": note, "at": _now_iso()}
+        return {"frame": feedback.save(state.owner_output_dir / "feedback", "live", entry, frame)}
+
+    def _live_events(user: User, limit: int) -> list[dict]:
         if state.database_url:
             try:
-                return {"events": _events_from_database(user, limit)}
+                return _events_from_database(user, limit)
             except Exception as exc:
                 print(f"[web] events DB read failed, falling back to files: {exc}", file=sys.stderr, flush=True)
         jsonl_path = state.owner_output_dir / "events.jsonl"
@@ -628,7 +701,7 @@ def create_app(
                 row["snapshot_url"] = _file_url(str(row.get("snapshot_path", "")))
                 row["clip_url"] = _file_url(str(row.get("clip_path", "")))
                 events.append(row)
-        return {"events": events}
+        return events
 
     @app.delete("/api/events")
     def clear_events(request: Request) -> dict:
@@ -989,6 +1062,7 @@ def create_app(
             "finished_at": None,
             "_temp_path": str(temp_path),
             "seats": seat_list,
+            "_keep_source": user.role == "owner",
         }
         with state.jobs_lock:
             state.jobs[job_id] = job
@@ -1041,7 +1115,40 @@ def create_app(
                 snapshot["events"] = list(job.get("events") or [])
         if snapshot is None or snapshot["username"] != user.username:
             raise HTTPException(status_code=404, detail="job not found")
-        return _public_job(snapshot, include_events=True)
+        out = _public_job(snapshot, include_events=True)
+        if user.role == "owner":  # its presence shows the feedback buttons
+            out["feedback"] = feedback.verdicts(state.owner_output_dir / "feedback", job_id)
+        return out
+
+    @app.post("/api/analysis/{job_id}/feedback")
+    def analysis_feedback(job_id: str, body: FeedbackIn, request: Request) -> dict:
+        user = current_user(request)
+        # Answers become training data, so the public account cannot write them.
+        if user.role != "owner":
+            raise HTTPException(status_code=403, detail="feedback is owner-only")
+        with state.jobs_lock:
+            job = state.jobs.get(job_id)
+            if job is None or job["username"] != user.username:
+                raise HTTPException(status_code=404, detail="job not found")
+            if job["status"] != "done":
+                raise HTTPException(status_code=409, detail="the analysis is not finished")
+            events = list(job.get("events") or [])
+        entry = {"verdict": body.verdict, "note": body.note, "filename": job["filename"], "at": _now_iso()}
+        if body.verdict == "missed":
+            if body.time_s is None:
+                raise HTTPException(status_code=422, detail="time_s is required")
+            entry["video_s"] = body.time_s
+        else:
+            if body.index is None or body.index >= len(events):
+                raise HTTPException(status_code=422, detail="no such event")
+            event = events[body.index]
+            entry.update(
+                index=body.index,
+                behavior=event["behavior"],
+                track_id=event["track_id"],
+                video_s=(event.get("meta") or {}).get("video_s"),
+            )
+        return {"frame": feedback.save(state.owner_output_dir / "feedback", job_id, entry)}
 
     @app.post("/api/analysis/{job_id}/cancel")
     def cancel_analysis_job(job_id: str, request: Request) -> dict:
@@ -1082,6 +1189,8 @@ def create_app(
                 ).delete_objects(storage_keys)
             except Exception as exc:
                 print(f"[analysis] storage cleanup failed for {job_id}: {exc}", file=sys.stderr, flush=True)
+        # Saved feedback frames stay: they are the training data.
+        feedback.delete_source(state.owner_output_dir / "feedback", job_id)
         with state.jobs_lock:
             state.jobs.pop(job_id, None)
         return {"ok": True, "id": job_id}

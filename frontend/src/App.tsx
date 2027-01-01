@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { analysisVideoUrl, deleteEvent, fetchAnalysisJobs, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin } from "./api";
+import { analysisVideoUrl, deleteEvent, fetchAnalysisJobs, fetchEvents, fetchQuickLoginEnabled, fileUrl, login, logout, me, quickLogin, sendEventFeedback } from "./api";
+import { LiveMissedForm } from "./components/LiveMissedForm";
+import { VerdictButtons } from "./components/VerdictButtons";
 import { behaviorLabel, durationLines } from "./lib/behaviors";
 import Analysis from "./pages/Analysis";
 import Results from "./pages/Results";
@@ -16,7 +18,7 @@ import { who } from "./lib/seats";
 import { TIME_FILTER_ALL, inTimeRange, timeBounds, type TimeFilterValue, type TimeSort } from "./lib/timeFilter";
 import { useLiveSession } from "./hooks/useLiveSession";
 import { useTheme } from "./lib/theme";
-import type { AnalysisJob, EventRow, User } from "./types";
+import type { AnalysisJob, EventRow, User, Verdict } from "./types";
 
 const LOG_PAGE_SIZE = 25;
 const SIDEBAR_EVENTS = 8;
@@ -130,6 +132,7 @@ export default function App() {
 
   const [events, setEvents] = useState<EventRow[]>([]);
   const [eventsMsg, setEventsMsg] = useState<string | null>(null);
+  const [given, setGiven] = useState<Record<string, Verdict>>({}); // shown before the next reload
   const [page, setPage] = useState<Page>(pageFromHash);
   const [allEvents, setAllEvents] = useState<EventRow[]>([]);
   const [jobs, setJobs] = useState<AnalysisJob[]>([]);
@@ -269,6 +272,25 @@ export default function App() {
         setEventsMsg(err instanceof Error ? err.message : "Could not load events");
       }
     }
+  }
+
+  function verdictButtons(row: EventRow) {
+    const id = row.id;
+    if (!id) return null;
+    return (
+      <VerdictButtons
+        value={given[id] ?? row.feedback}
+        subject={`${behaviorLabel(row.behavior)} by ${who(row)}`}
+        onPick={(verdict) =>
+          void sendEventFeedback(id, verdict)
+            .then(() => {
+              setGiven((g) => ({ ...g, [id]: verdict }));
+              setEventsMsg(null);
+            })
+            .catch((err) => setEventsMsg(err instanceof Error ? err.message : "Could not save feedback"))
+        }
+      />
+    );
   }
 
   function openSnapshot(row: EventRow): void {
@@ -750,6 +772,8 @@ export default function App() {
             <SeatPanel seats={seats} onChange={setSeats} onDone={() => setEditingSeats(false)} />
           )}
 
+          {isOwner && cameraOn && <LiveMissedForm videoRef={videoRef} />}
+
           <p className="status" aria-live="polite">{status}</p>
           {alertsNow.length > 0 && (
             <p className="alert-line" role="alert">
@@ -877,6 +901,7 @@ export default function App() {
                         </div>
                       </div>
                       <span className="event-actions">
+                        {verdictButtons(row)}
                         {fileUrl(row.snapshot_url) && (
                           <button
                             type="button"
@@ -979,7 +1004,7 @@ export default function App() {
           ) : (
             <>
               <div className="log-table-wrap">
-                <table className="log-table">
+                <table className="log-table events-table">
                   <thead>
                     <tr>
                       <th className="log-select">
@@ -1029,18 +1054,16 @@ export default function App() {
                           }}
                         />
                       </th>
-                      <th>Track</th>
-                      <th>Duration</th>
                       <th>Confidence</th>
-                      <th>Suspicious</th>
                       <th>Media</th>
-                      <th>Action</th>
+                      <th>Correct?</th>
+                      <th aria-label="Delete" />
                     </tr>
                   </thead>
                   <tbody>
                     {filteredEvents.length === 0 && (
                       <tr>
-                        <td colSpan={9} className="log-empty">
+                        <td colSpan={7} className="log-empty">
                           No events match these filters.
                         </td>
                       </tr>
@@ -1075,20 +1098,22 @@ export default function App() {
                             <span className="log-time-date">{formatLogTime(row.timestamp).date}</span>
                           </time>
                         </td>
-                        <td>
+                        <td className="log-wrap">
                           <span className="behavior-badge" title={behaviorLabel(row.behavior)}>{behaviorLabel(row.behavior)}</span>
-                          {row.meta?.reason && <div className="muted small">{behaviorLabel(row.meta.reason)}</div>}
-                        </td>
-                        <td>{who(row)}</td>
-                        <td>
+                          <div className="small">{who(row)}</div>
+                          {row.meta?.reason &&
+                            // Skip a reason the badge already names.
+                            !behaviorLabel(row.behavior).toLowerCase().includes(behaviorLabel(row.meta.reason).toLowerCase()) && (
+                              <div className="muted small">{behaviorLabel(row.meta.reason)}</div>
+                            )}
                           {durationLines(row).map((line) => (
-                            <div key={line}>{line}</div>
+                            <div key={line} className="muted small">{line}</div>
                           ))}
                         </td>
                         <td>
                           <ConfidenceMeter value={row.confidence} />
+                          {!!row.suspicious_score && <div className="muted small">Score {row.suspicious_score}</div>}
                         </td>
-                        <td>{row.suspicious_score ?? "—"}</td>
                         <td className="event-links">
                           {fileUrl(row.snapshot_url) && (
                             <button
@@ -1101,13 +1126,19 @@ export default function App() {
                             </button>
                           )}
                           {fileUrl(row.clip_url) && (
-                            <button type="button" className="link-btn tone tone-violet" onClick={() => openClip(row)}>
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              data-tooltip="Play clip"
+                              aria-label="Play clip"
+                              onClick={() => openClip(row)}
+                            >
                               <Icon name="film" size={16} />
-                              Clip
                             </button>
                           )}
                           {!fileUrl(row.snapshot_url) && !fileUrl(row.clip_url) && <span className="muted">—</span>}
                         </td>
+                        <td>{verdictButtons(row)}</td>
                         <td>
                           {row.id && (
                             <button
@@ -1172,7 +1203,7 @@ export default function App() {
             <>
               <h3>Analyzed videos</h3>
               <div className="log-table-wrap">
-                <table className="log-table">
+                <table className="log-table videos-table">
                   <thead>
                     <tr>
                       <th>Uploaded</th>
