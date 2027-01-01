@@ -1,8 +1,10 @@
 import { fileUrl } from "../api";
+import type { EventVerdicts } from "../hooks/useEventVerdicts";
 import { behaviorLabel } from "../lib/behaviors";
 import { clipOf, eventKey, isNewEvent, snapshotOf, type MediaItem } from "../lib/events";
 import { formatEventTime } from "../lib/format";
 import type { EventRow } from "../types";
+import { EventVerdict } from "./EventVerdict";
 import { Icon } from "./Icon";
 import { RecentEventsSkeleton } from "./Skeleton";
 import { StateView } from "./StateView";
@@ -14,12 +16,14 @@ export function RecentEvents({
   events,
   loading,
   error,
+  verdicts,
   viewingKey,
   onView,
 }: {
   events: EventRow[];
   loading: boolean;
   error: string | null;
+  verdicts: EventVerdicts;
   /** Row whose snapshot or clip is open, so it stays highlighted. */
   viewingKey?: string;
   onView: (item: MediaItem | null) => void;
@@ -40,6 +44,7 @@ export function RecentEvents({
         </a>
       </div>
       {error && <p className="error">{error}</p>}
+      {verdicts.error && <p className="error">{verdicts.error}</p>}
       {loading ? (
         <RecentEventsSkeleton />
       ) : events.length === 0 ? (
@@ -78,6 +83,7 @@ export function RecentEvents({
                 </div>
               </div>
               <span className="event-actions">
+                <EventVerdict row={row} verdicts={verdicts} />
                 {fileUrl(row.snapshot_url) && (
                   <button
                     type="button"

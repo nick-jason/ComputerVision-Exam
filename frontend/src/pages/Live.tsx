@@ -1,9 +1,11 @@
 import { useState } from "react";
 import { Icon } from "../components/Icon";
+import { LiveMissedForm } from "../components/LiveMissedForm";
 import { RecentEvents } from "../components/RecentEvents";
 import { SeatOverlay, SeatPanel } from "../components/SeatEditor";
 import { SessionLog } from "../components/SessionLog";
 import { SuspiciousPanel } from "../components/SuspiciousPanel";
+import type { EventVerdicts } from "../hooks/useEventVerdicts";
 import type { useLiveSession } from "../hooks/useLiveSession";
 import { behaviorLabel } from "../lib/behaviors";
 import type { MediaItem } from "../lib/events";
@@ -23,6 +25,7 @@ export default function Live({
   events,
   eventsLoading,
   eventsError,
+  verdicts,
   viewingKey,
   onView,
 }: {
@@ -32,6 +35,7 @@ export default function Live({
   events: EventRow[];
   eventsLoading: boolean;
   eventsError: string | null;
+  verdicts: EventVerdicts;
   viewingKey?: string;
   onView: (item: MediaItem | null) => void;
 }) {
@@ -145,6 +149,8 @@ export default function Live({
           <SeatPanel seats={seats} onChange={setSeats} onDone={() => setEditingSeats(false)} />
         )}
 
+        {isOwner && cameraOn && <LiveMissedForm videoRef={videoRef} />}
+
         <p className="status" aria-live="polite">{status}</p>
         {alertsNow.length > 0 && (
           <p className="alert-line" role="alert">
@@ -190,7 +196,7 @@ export default function Live({
       <aside className="side-col">
         {latest && <SuspiciousPanel frame={latest} />}
         {isOwner ? (
-          <RecentEvents events={events} loading={eventsLoading} error={eventsError} viewingKey={viewingKey} onView={onView} />
+          <RecentEvents events={events} loading={eventsLoading} error={eventsError} verdicts={verdicts} viewingKey={viewingKey} onView={onView} />
         ) : (
           <SessionLog entries={alertLog} onClear={clearAlertLog} />
         )}

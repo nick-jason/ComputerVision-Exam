@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import type { PointerEvent } from "react";
-import { seatsValid } from "../lib/seats";
+import { corners, seatsValid } from "../lib/seats";
 import type { Seat } from "../types";
 
 const MAX_SEATS = 40;
@@ -8,18 +8,23 @@ type Rect = Seat["rect"];
 
 const clamp01 = (v: number) => Math.round(Math.max(0, Math.min(1, v)) * 10000) / 10000;
 
-function boxStyle([x1, y1, x2, y2]: Rect) {
-  return {
-    left: `${x1 * 100}%`,
-    top: `${y1 * 100}%`,
-    width: `${(x2 - x1) * 100}%`,
-    height: `${(y2 - y1) * 100}%`,
-  };
+const at = ([x, y]: [number, number]) => ({ left: `${x * 100}%`, top: `${y * 100}%` });
+const polygon = (points: [number, number][]) => points.map((p) => p.join(",")).join(" ");
+
+function bounds(points: [number, number][]): Rect {
+  const xs = points.map((p) => p[0]);
+  const ys = points.map((p) => p[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
 }
 
-/** Drag on top of a video (in a positioned parent) to add seat boxes. */
+const bigEnough = ([x1, y1, x2, y2]: Rect) => x2 - x1 >= 0.02 && y2 - y1 >= 0.02;
+
+/** Drag on top of a video (in a positioned parent) to add seat boxes or move their corners. */
 export function SeatOverlay({ seats, onChange }: { seats: Seat[]; onChange: (seats: Seat[]) => void }) {
   const [drag, setDrag] = useState<{ x: number; y: number; rect: Rect } | null>(null);
+  // Kept local until release, so a drag does not resend the seats on every move.
+  const [moved, setMoved] = useState<{ seat: number; corner: number; quad: [number, number][] } | null>(null);
+  const shapes = seats.map((s, i) => (moved?.seat === i ? moved.quad : corners(s)));
 
   function position(e: PointerEvent<HTMLDivElement>): [number, number] {
     const box = e.currentTarget.getBoundingClientRect();
@@ -29,33 +34,56 @@ export function SeatOverlay({ seats, onChange }: { seats: Seat[]; onChange: (sea
   function down(e: PointerEvent<HTMLDivElement>): void {
     e.currentTarget.setPointerCapture(e.pointerId);
     const [x, y] = position(e);
-    setDrag({ x, y, rect: [x, y, x, y] });
+    const { seat, corner } = (e.target as HTMLElement).dataset;
+    if (seat !== undefined) {
+      setMoved({ seat: Number(seat), corner: Number(corner), quad: corners(seats[Number(seat)]) });
+    } else {
+      setDrag({ x, y, rect: [x, y, x, y] });
+    }
   }
 
   function move(e: PointerEvent<HTMLDivElement>): void {
-    if (!drag) return;
     const [x, y] = position(e);
-    setDrag({ ...drag, rect: [Math.min(drag.x, x), Math.min(drag.y, y), Math.max(drag.x, x), Math.max(drag.y, y)] });
+    if (moved) setMoved({ ...moved, quad: moved.quad.map((p, i) => (i === moved.corner ? [x, y] : p)) });
+    if (drag) setDrag({ ...drag, rect: bounds([[drag.x, drag.y], [x, y]]) });
+  }
+
+  function cancel(): void {
+    setDrag(null);
+    setMoved(null);
   }
 
   function up(): void {
-    if (!drag) return;
-    const [x1, y1, x2, y2] = drag.rect;
-    setDrag(null);
-    if (x2 - x1 < 0.02 || y2 - y1 < 0.02 || seats.length >= MAX_SEATS) return;
+    cancel();
+    if (moved) {
+      const rect = bounds(moved.quad);
+      if (bigEnough(rect)) onChange(seats.map((s, i) => (i === moved.seat ? { ...s, rect, quad: moved.quad } : s)));
+      return;
+    }
+    if (!drag || !bigEnough(drag.rect) || seats.length >= MAX_SEATS) return;
     let n = 1;
     while (seats.some((s) => s.name === `Seat ${n}`)) n += 1;
     onChange([...seats, { name: `Seat ${n}`, rect: drag.rect }]);
   }
 
   return (
-    <div className="seat-overlay" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)}>
-      {seats.map((s, i) => (
-        <div key={i} className="seat-box" style={boxStyle(s.rect)}>
-          <span>{s.name}</span>
-        </div>
+    <div className="seat-overlay" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel}>
+      <svg viewBox="0 0 1 1" preserveAspectRatio="none">
+        {shapes.map((points, i) => (
+          <polygon key={i} points={polygon(points)} />
+        ))}
+        {drag && <polygon className="draft" points={polygon(corners({ name: "", rect: drag.rect }))} />}
+      </svg>
+      {shapes.map((points, i) => (
+        <Fragment key={i}>
+          <span className="seat-label" style={at(points[3])}>
+            {seats[i].name}
+          </span>
+          {points.map((p, c) => (
+            <div key={c} className="seat-handle" style={at(p)} data-seat={i} data-corner={c} />
+          ))}
+        </Fragment>
       ))}
-      {drag && <div className="seat-box draft" style={boxStyle(drag.rect)} />}
     </div>
   );
 }
@@ -86,7 +114,7 @@ export function SeatPanel({
         </span>
       </div>
       <p className="muted small">
-        Drag on the video to draw one box per seat, then name it (a student name is fine). A person who sits in a box for
+        Drag on the video to draw one box per seat, then name it (a student name is fine). Drag a corner dot to fit a tilted seat. A person who sits in a box for
         ≥ 1.5 s is labeled with that seat.
       </p>
       {seats.length === 0 ? (

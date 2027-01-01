@@ -5,6 +5,7 @@ models/GPU/camera). Run: python -m unittest discover -s tests -v
 import datetime
 import json
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -242,6 +243,65 @@ class TestEventsApi(unittest.TestCase):
             )
             self.assertEqual(resp.status_code, 422)
             self.assertIn("invalid seats", resp.json()["detail"])
+
+    def test_feedback_saves_answer_and_clean_frame(self):
+        import cv2
+        import numpy as np
+
+        root = self.owner_dir / "feedback"
+        (root / "sources").mkdir(parents=True)
+        writer = cv2.VideoWriter(
+            str(root / "sources" / "j.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64)
+        )
+        for _ in range(10):
+            writer.write(np.zeros((64, 64, 3), dtype=np.uint8))
+        writer.release()
+        event = {"behavior": "phone_use", "track_id": 3, "meta": {"video_s": 0.3}}
+        self.app.state.lcv.jobs["j"] = {
+            "id": "j", "username": "owner", "filename": "a.mp4", "status": "done", "events": [event],
+        }
+        url = "/api/analysis/j/feedback"
+        with TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            resp = client.post(url, json={"verdict": "wrong", "index": 0})
+            self.assertEqual(resp.json(), {"frame": True}, resp.text)
+            missed = client.post(url, json={"verdict": "missed", "time_s": 0.5, "note": "phone"})
+            self.assertEqual(missed.json(), {"frame": True}, missed.text)
+            self.assertEqual(client.post(url, json={"verdict": "wrong", "index": 1}).status_code, 422)
+            self.assertEqual(client.post(url, json={"verdict": "missed"}).status_code, 422)
+            self.assertEqual(client.get("/api/analysis/j").json()["feedback"], {"0": "wrong"})
+
+            self.assertEqual(client.delete("/api/analysis/j").status_code, 200)
+            self.assertFalse((root / "sources" / "j.mp4").exists())
+            self.assertEqual(len(list((root / "images").glob("*.jpg"))), 2)
+
+            client.post("/api/login", json={"username": "showcase", "password": "showcase-pass"})
+            self.assertEqual(client.post(url, json={"verdict": "wrong", "index": 0}).status_code, 403)
+
+    def test_live_feedback_uses_clean_frames(self):
+        (self.owner_dir / "clean").mkdir(parents=True)
+        (self.owner_dir / "clean" / "a.jpg").write_bytes(_jpeg())
+        images = self.owner_dir / "feedback" / "images"
+        with TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            event_id = client.get("/api/events").json()["events"][0]["id"]
+            url = f"/api/events/{event_id}/feedback"
+            resp = client.post(url, json={"verdict": "wrong"})
+            self.assertEqual(resp.json(), {"frame": True}, resp.text)
+            self.assertEqual(client.get("/api/events").json()["events"][0]["feedback"], "wrong")
+            self.assertEqual(client.post(url, json={"verdict": "missed"}).status_code, 422)
+
+            frame = {"file": ("frame.jpg", _jpeg(), "image/jpeg")}
+            missed = client.post("/api/feedback/live", files=frame, data={"note": "phone"})
+            self.assertEqual(missed.json(), {"frame": True}, missed.text)
+            self.assertEqual(len(list(images.glob("live-*.jpg"))), 2)
+
+            self.assertEqual(client.request("DELETE", f"/api/events/{event_id}").status_code, 200)
+            self.assertFalse((self.owner_dir / "clean" / "a.jpg").exists())
+            self.assertEqual(len(list(images.glob("live-*.jpg"))), 2)
+
+            client.post("/api/login", json={"username": "showcase", "password": "showcase-pass"})
+            self.assertEqual(client.post(url, json={"verdict": "wrong"}).status_code, 403)
 
     def test_showcase_holds_one_analysis_job(self):
         self.app.state.lcv.jobs["x"] = {"username": "showcase", "status": "processing"}
@@ -661,16 +721,16 @@ class TestTranscodeCommand(unittest.TestCase):
     def test_x264_uses_preset_and_crf(self):
         from server import _ffmpeg_transcode_command
 
-        cmd = _ffmpeg_transcode_command("ffmpeg", "in.mp4", "libx264")
+        cmd = _ffmpeg_transcode_command("ffmpeg", "in.mp4", "libx264", "out.part")
         self.assertEqual(cmd[cmd.index("-c:v") + 1], "libx264")
         self.assertIn("-preset", cmd)
         self.assertIn("-crf", cmd)
-        self.assertEqual(cmd[-1], "-")
+        self.assertEqual(cmd[-1], "out.part")
 
     def test_openh264_uses_bitrate_not_x264_flags(self):
         from server import _ffmpeg_transcode_command
 
-        cmd = _ffmpeg_transcode_command("ffmpeg", "in.mp4", "libopenh264")
+        cmd = _ffmpeg_transcode_command("ffmpeg", "in.mp4", "libopenh264", "out.part")
         self.assertEqual(cmd[cmd.index("-c:v") + 1], "libopenh264")
         self.assertNotIn("-preset", cmd)
         self.assertNotIn("-crf", cmd)

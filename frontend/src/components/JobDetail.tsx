@@ -1,8 +1,10 @@
+import { useState } from "react";
+import type { FormEvent } from "react";
 import { Icon } from "./Icon";
 import { Timeline } from "./Timeline";
-import { analysisVideoUrl } from "../api";
+import { analysisVideoUrl, sendFeedback } from "../api";
 import { behaviorLabel } from "../lib/behaviors";
-import type { AnalysisJob } from "../types";
+import type { AnalysisJob, Verdict } from "../types";
 import { StateView } from "./StateView";
 
 export const STATUS_LABEL: Record<string, string> = {
@@ -34,6 +36,32 @@ export function JobDetail({
   onCancel?: (job: AnalysisJob) => void;
   onDelete?: (job: AnalysisJob) => void;
 }) {
+  const [given, setGiven] = useState<Record<string, Verdict>>({});
+  const [atS, setAtS] = useState("");
+  const [note, setNote] = useState("");
+  const [message, setMessage] = useState("");
+  const canReview = job.status === "done" && job.feedback !== undefined;
+
+  async function send(body: Parameters<typeof sendFeedback>[1]): Promise<boolean> {
+    try {
+      const { frame } = await sendFeedback(job.id, body);
+      setMessage(frame ? "Feedback saved." : "Saved without a frame: the source video is not available.");
+      return true;
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : "Could not save feedback");
+      return false;
+    }
+  }
+
+  async function rate(index: number, verdict: Verdict): Promise<void> {
+    if (await send({ verdict, index })) setGiven((g) => ({ ...g, [index]: verdict }));
+  }
+
+  async function reportMissed(e: FormEvent): Promise<void> {
+    e.preventDefault();
+    if (await send({ verdict: "missed", time_s: Number(atS), note })) setNote("");
+  }
+
   return (
     <div className="job-detail">
       <div className="events-head">
@@ -75,7 +103,13 @@ export function JobDetail({
         </div>
       )}
       {job.status === "done" && job.output_storage_path && (
-        <video className="job-video" src={analysisVideoUrl(job.id)} controls preload="metadata" />
+        <video
+          className="job-video"
+          src={analysisVideoUrl(job.id)}
+          controls
+          preload="metadata"
+          onPause={(e) => setAtS(e.currentTarget.currentTime.toFixed(1))}
+        />
       )}
       {job.status === "done" && !job.output_storage_path && (
         <StateView
@@ -106,8 +140,35 @@ export function JobDetail({
         </div>
       )}
       {job.events && job.events.length > 0 && job.summary && (
-        <Timeline events={job.events} totalS={job.summary.duration_s} />
+        <Timeline
+          events={job.events}
+          totalS={job.summary.duration_s}
+          verdicts={{ ...job.feedback, ...given }}
+          onVerdict={canReview ? (i, v) => void rate(i, v) : undefined}
+        />
       )}
+      {canReview && (
+        <form className="missed-form" onSubmit={(e) => void reportMissed(e)}>
+          <label>
+            At second
+            <input type="number" min="0" step="0.1" required value={atS} onChange={(e) => setAtS(e.target.value)} />
+          </label>
+          <label>
+            Missed something? (pause the video there)
+            <input
+              value={note}
+              maxLength={300}
+              required
+              placeholder="e.g. phone on the front desk"
+              onChange={(e) => setNote(e.target.value)}
+            />
+          </label>
+          <button type="submit" className="secondary-btn">
+            Report missed
+          </button>
+        </form>
+      )}
+      <p className="muted small" role="status">{message}</p>
     </div>
   );
 }

@@ -46,7 +46,7 @@ from src.behaviors import (
 from src.alerts import Alerter
 from src.capture import FrameSource
 from src.device import configure_torch, describe, resolve_device
-from src.events import EventManager, share_recording
+from src.events import EventManager, share_snapshot
 from src.logger import EventLogger
 from src.models import FaceEngine, ObjectEngine, PoseEngine, engine_path, onnx_path
 from src.pipeline import PipelineEngine, PipelineResult
@@ -58,7 +58,7 @@ DEFAULTS: dict[str, Any] = {
     "camera": {"index": 0, "width": 1280, "height": 720, "fps": 30},
     "inference": {
         "device": "auto",
-        "imgsz": 640,
+        "imgsz": 1280,
         "model_pose": "models/yolo26n-pose.pt",
         "model_detect": "models/yolo26n.pt",
         "detect_labels": ["cell phone", "earbuds", "smartwatch"],
@@ -93,12 +93,13 @@ DEFAULTS: dict[str, Any] = {
             "earbuds": 30,
             "interaction": 10,
             "sleeping": 10,
-            "lean": 8,
-            "head_turn": 8,
+            "lean": 0,
+            "head_turn": 0,
             "smartwatch": 4,
         },
         "suspicious_record": ["phone_use", "earbuds", "sleeping"],
         "phone_near": 0.6,
+        "phone_use_conf": 0.35,
         "phone_hold_s": 1.5,
         "talking_cycles": 2,
         "talking_std": 0.02,
@@ -455,7 +456,10 @@ def _apply_pipeline_result(
     if result.detector_ran:
         updated_boxes = result.phones
         phone_boxes = [
-            b for b in result.phones if getattr(b, "label", "cell phone") == "cell phone"
+            b for b in result.phones
+            if getattr(b, "label", "cell phone") == "cell phone"
+            # Faint detections (masks, bottles) are still drawn but do not count as use.
+            and getattr(b, "conf", 1.0) >= float(thresholds.get("phone_use_conf", 0.35))
         ]
         earbud_boxes = [b for b in result.phones if getattr(b, "label", "") == "earbuds"]
         watch_boxes = [b for b in result.phones if getattr(b, "label", "") == "smartwatch"]
@@ -787,20 +791,17 @@ def main(argv: list[str] | None = None) -> int:
             # Frame is fully drawn now; the recorder keeps it without copying.
             recorder.add_frame(frame, frame_time)
             for event in started_events:
-                if share_recording(event, event_manager.active_events.values(), recorder.max_clip_s):
-                    alerter.notify(event)  # same person, same moment: one snapshot, one clip
-                    continue
-                if save_snapshots:
+                if save_clips:
+                    event.clip_path = recorder.start_clip(
+                        event.behavior, event.track_id, event.started_perf, event.started_wall
+                    )
+                if save_snapshots and not share_snapshot(event, event_manager.active_events.values()):
                     event.snapshot_path = recorder.save_snapshot(
                         frame,
                         event.behavior,
                         event.track_id,
                         event.started_wall,
                         start_perf=event.started_perf,
-                    )
-                if save_clips:
-                    event.clip_path = recorder.start_clip(
-                        event.behavior, event.track_id, event.started_perf, event.started_wall
                     )
                 alerter.notify(event)
             if event_logger is not None:

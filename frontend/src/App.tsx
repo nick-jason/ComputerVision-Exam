@@ -4,6 +4,7 @@ import { AppShell } from "./components/AppShell";
 import { MediaViewer } from "./components/MediaViewer";
 import { AppSkeleton } from "./components/Skeleton";
 import { useAuth } from "./hooks/useAuth";
+import { useEventVerdicts } from "./hooks/useEventVerdicts";
 import { useLiveSession } from "./hooks/useLiveSession";
 import { useRecentEvents } from "./hooks/useRecentEvents";
 import type { MediaItem } from "./lib/events";
@@ -23,6 +24,7 @@ export default function App() {
   const [page, setPage] = useState<Page>(pageFromHash);
   const [viewer, setViewer] = useState<MediaItem | null>(null);
   const recent = useRecentEvents(user);
+  const verdicts = useEventVerdicts();
   const session = useLiveSession(user, () => void recent.load());
 
   useEffect(() => {
@@ -71,10 +73,11 @@ export default function App() {
           events={recent.events}
           eventsLoading={recent.loading}
           eventsError={recent.error}
+          verdicts={verdicts}
           viewingKey={viewer?.key}
           onView={setViewer}
         />
-        {isOwner && <EventLog active={view === "logs"} onView={setViewer} onDeleted={recent.remove} />}
+        {isOwner && <EventLog active={view === "logs"} verdicts={verdicts} onView={setViewer} onDeleted={recent.remove} />}
         <div style={{ display: view === "analysis" ? "block" : "none" }}>
           <Analysis />
         </div>

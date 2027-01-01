@@ -1302,9 +1302,11 @@ button.logs-tab:focus-visible { outline-offset: -2px; border-radius: 8px; }
 
 /* ---------- Seat zones ---------- */
 .seat-overlay { position: absolute; inset: 0; z-index: 2; cursor: crosshair; touch-action: none; background: rgba(5, 7, 10, 0.25); }
-.seat-box { position: absolute; border: 2px solid #b48cff; background: rgba(180, 140, 255, 0.12); pointer-events: none; }
-.seat-box.draft { border-style: dashed; }
-.seat-box span { position: absolute; left: 0; bottom: 0; padding: 2px 6px; font-size: 0.78rem; font-weight: 700; background: #b48cff; color: #000; }
+.seat-overlay svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.seat-overlay polygon { fill: rgba(180, 140, 255, 0.12); stroke: #b48cff; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.seat-overlay polygon.draft { stroke-dasharray: 6 4; }
+.seat-label { position: absolute; transform: translateY(-100%); padding: 2px 6px; font-size: 0.78rem; font-weight: 700; background: #b48cff; color: #000; pointer-events: none; }
+.seat-handle { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; box-sizing: border-box; border: 2px solid #b48cff; border-radius: 50%; background: #fff; cursor: move; }
 .seat-preview { position: relative; max-width: 720px; }
 .seat-preview video { display: block; width: 100%; height: auto; background: var(--stage-bg); }
 .frame-picker { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
@@ -1518,20 +1520,20 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
 .log-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .log-table th, .log-table td { text-align: left; padding: 10px 18px; white-space: nowrap; vertical-align: middle; }
 .log-table { table-layout: fixed; min-width: 560px; }
-/* Live events: fixed px columns (select, Time, Behavior, Track, Duration, Confidence,
-   Suspicious, Media, Action). They total under 1085px so the delete button stays on
-   screen at 1440px with the sidebar open; width:100% spreads any extra space. */
-.events-table { min-width: 1070px; }
-.events-table th, .events-table td { padding-left: 14px; padding-right: 14px; }
-.events-table th:nth-child(1) { width: 44px; }
-.events-table th:nth-child(2) { width: 110px; }
-.events-table th:nth-child(3) { width: 170px; }
-.events-table th:nth-child(4) { width: 90px; }
-.events-table th:nth-child(5) { width: 164px; }
-.events-table th:nth-child(6) { width: 135px; }
-.events-table th:nth-child(7) { width: 115px; }
-.events-table th:nth-child(8) { width: 168px; } /* thumbnail + Clip pill side by side */
-.events-table th:nth-child(9) { width: 74px; } /* delete button */
+/* Live events: fixed columns that fit beside the sidebar without scrolling;
+   Behavior (with who, reason and duration) takes the rest. */
+.events-table { min-width: 630px; }
+.log-table.events-table th, .log-table.events-table td { padding-left: 8px; padding-right: 8px; }
+.events-table th:nth-child(1) { width: 36px; }  /* select */
+.events-table th:nth-child(2) { width: 92px; }  /* time */
+.events-table th:nth-child(4) { width: 122px; } /* confidence, fits "100%" */
+.events-table th:nth-child(5) { width: 124px; } /* thumbnail + clip */
+.events-table th:nth-child(6) { width: 98px; }  /* correct? */
+.events-table th:nth-child(7) { width: 52px; }  /* delete */
+.log-table.events-table td .behavior-badge { white-space: normal; border-radius: 12px; } /* combined names wrap */
+.events-table .thumb-btn img { height: 36px; }
+.log-table.events-table td.event-links > * + * { margin-left: 8px; }
+.log-table td.log-wrap { white-space: normal; }
 /* Analyzed videos: File and Behaviors share whatever the fixed columns leave. */
 .videos-table { min-width: 860px; }
 .videos-table th, .videos-table td { padding-left: 14px; padding-right: 14px; }
@@ -1824,6 +1826,13 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
 .status-cancelled { background: var(--surface-3); border-color: transparent; color: var(--text-2); }
 
 .summary-chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
+.verdict-cell { white-space: nowrap; }
+.verdict-btn { min-width: 34px; margin-right: 6px; padding: 2px 8px; background: transparent; color: inherit; border: 1px solid var(--border); }
+.verdict-btn.correct[aria-pressed="true"] { border-color: var(--ok); color: var(--ok); }
+.verdict-btn.wrong[aria-pressed="true"] { border-color: var(--danger); color: var(--danger); }
+.missed-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 12px; }
+.missed-form input[type="number"] { width: 90px; }
+
 .job-video {
   width: 100%;
   max-height: 460px;

@@ -1,8 +1,18 @@
 import { behaviorLabel, durationLines } from "../lib/behaviors";
 import { who } from "../lib/seats";
-import type { AnalysisEvent } from "../types";
+import type { AnalysisEvent, Verdict } from "../types";
+import { VerdictButtons } from "./VerdictButtons";
 
-export function Timeline({ events }: { events: AnalysisEvent[]; totalS?: number }) {
+export function Timeline({
+  events,
+  verdicts,
+  onVerdict,
+}: {
+  events: AnalysisEvent[];
+  totalS?: number;
+  verdicts?: Record<string, Verdict>;
+  onVerdict?: (index: number, verdict: Verdict) => void; // omitted: no feedback column
+}) {
   return (
     <div className="log-table-wrap">
       <table className="log-table">
@@ -12,6 +22,7 @@ export function Timeline({ events }: { events: AnalysisEvent[]; totalS?: number 
             <th>Behavior</th>
             <th>Person</th>
             <th>Duration</th>
+            {onVerdict && <th>Correct?</th>}
           </tr>
         </thead>
         <tbody>
@@ -27,6 +38,15 @@ export function Timeline({ events }: { events: AnalysisEvent[]; totalS?: number 
                   <div key={line}>{line}</div>
                 ))}
               </td>
+              {onVerdict && (
+                <td>
+                  <VerdictButtons
+                    value={verdicts?.[i]}
+                    subject={`${behaviorLabel(e.behavior)} by ${who(e)}`}
+                    onPick={(v) => onVerdict(i, v)}
+                  />
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

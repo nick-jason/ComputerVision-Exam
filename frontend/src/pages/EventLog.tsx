@@ -6,6 +6,7 @@ import { ConfirmDialog } from "../components/Modal";
 import { EventsTableSkeleton, VideosTableSkeleton } from "../components/Skeleton";
 import { StateView } from "../components/StateView";
 import { VideosTable } from "../components/VideosTable";
+import type { EventVerdicts } from "../hooks/useEventVerdicts";
 import { useRowDeletion } from "../hooks/useRowDeletion";
 import { behaviorLabel } from "../lib/behaviors";
 import type { MediaItem } from "../lib/events";
@@ -24,10 +25,12 @@ interface ConfirmRequest {
 /** Owner's saved history: live events and analyzed videos, one tab each. */
 export default function EventLog({
   active,
+  verdicts,
   onView,
   onDeleted,
 }: {
   active: boolean;
+  verdicts: EventVerdicts;
   onView: (item: MediaItem | null) => void;
   /** Lets other lists drop the deleted rows right away. */
   onDeleted: (ids: Set<string>) => void;
@@ -186,6 +189,7 @@ export default function EventLog({
         <div role="tabpanel" id="logs-panel-events" aria-labelledby="logs-tab-events" hidden={logTab !== "events"}>
         {/* Delete failures (single / bulk). */}
         {eventRows.error && <p className="error">{eventRows.error}</p>}
+        {verdicts.error && <p className="error">{verdicts.error}</p>}
         {logStatus === "ready" && logError && (
           <p className="state-stale" role="status">
             <Icon name="info" size={16} />
@@ -228,6 +232,7 @@ export default function EventLog({
             selectedIds={eventRows.selected}
             onSelect={eventRows.setSelected}
             onDelete={confirmDeleteEvent}
+            verdicts={verdicts}
             onView={onView}
           />
         )}

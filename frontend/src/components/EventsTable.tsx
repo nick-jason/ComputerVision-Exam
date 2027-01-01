@@ -1,5 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 import { fileUrl } from "../api";
+import type { EventVerdicts } from "../hooks/useEventVerdicts";
 import { useLogTable, type LogTableColumns } from "../hooks/useLogTable";
 import { behaviorLabel, durationLines } from "../lib/behaviors";
 import { clipOf, snapshotOf, type MediaItem } from "../lib/events";
@@ -7,6 +8,7 @@ import { formatEventTime } from "../lib/format";
 import { who } from "../lib/seats";
 import type { EventRow } from "../types";
 import { ConfidenceMeter } from "./ConfidenceMeter";
+import { EventVerdict } from "./EventVerdict";
 import { HeaderFilter } from "./HeaderFilter";
 import { Icon } from "./Icon";
 import { LogTime, NoMatchesRow, SelectAllBox, SelectBox } from "./LogTableParts";
@@ -24,12 +26,14 @@ export function EventsTable({
   selectedIds,
   onSelect,
   onDelete,
+  verdicts,
   onView,
 }: {
   events: EventRow[];
   selectedIds: Set<string>;
   onSelect: Dispatch<SetStateAction<Set<string>>>;
   onDelete: (row: EventRow) => void;
+  verdicts: EventVerdicts;
   onView: (item: MediaItem | null) => void;
 }) {
   const table = useLogTable(events, COLUMNS);
@@ -50,16 +54,14 @@ export function EventsTable({
               <th className="th-filter">
                 <HeaderFilter label="Behavior" allLabel="All behaviors" {...table.behaviorFilter} />
               </th>
-              <th>Track</th>
-              <th>Duration</th>
               <th>Confidence</th>
-              <th>Suspicious</th>
               <th>Media</th>
-              <th>Action</th>
+              <th>Correct?</th>
+              <th aria-label="Delete" />
             </tr>
           </thead>
           <tbody>
-            {table.visible.length === 0 && <NoMatchesRow colSpan={9} noun="events" onClear={table.clearFilters} />}
+            {table.visible.length === 0 && <NoMatchesRow colSpan={7} noun="events" onClear={table.clearFilters} />}
             {table.visible.map((row, index) => (
               <tr
                 key={`${row.timestamp}-${row.behavior}-${index}`}
@@ -76,20 +78,22 @@ export function EventsTable({
                 <td className="log-time">
                   <LogTime timestamp={row.timestamp} />
                 </td>
-                <td>
+                <td className="log-wrap">
                   <span className="behavior-badge" title={behaviorLabel(row.behavior)}>{behaviorLabel(row.behavior)}</span>
-                  {row.meta?.reason && <div className="muted small">{behaviorLabel(row.meta.reason)}</div>}
-                </td>
-                <td>{who(row)}</td>
-                <td>
+                  <div className="small">{who(row)}</div>
+                  {row.meta?.reason &&
+                    // Skip a reason the badge already names.
+                    !behaviorLabel(row.behavior).toLowerCase().includes(behaviorLabel(row.meta.reason).toLowerCase()) && (
+                      <div className="muted small">{behaviorLabel(row.meta.reason)}</div>
+                    )}
                   {durationLines(row).map((line) => (
-                    <div key={line}>{line}</div>
+                    <div key={line} className="muted small">{line}</div>
                   ))}
                 </td>
                 <td>
                   <ConfidenceMeter value={row.confidence} />
+                  {!!row.suspicious_score && <div className="muted small">Score {row.suspicious_score}</div>}
                 </td>
-                <td>{row.suspicious_score ?? "—"}</td>
                 <td className="event-links">
                   {fileUrl(row.snapshot_url) && (
                     <button
@@ -105,15 +109,18 @@ export function EventsTable({
                   {fileUrl(row.clip_url) && (
                     <button
                       type="button"
-                      className="link-btn tone tone-violet"
+                      className="icon-btn"
                       data-tooltip="Play clip"
+                      aria-label="Play clip"
                       onClick={() => onView(clipOf(row))}
                     >
                       <Icon name="film" size={16} />
-                      Clip
                     </button>
                   )}
                   {!fileUrl(row.snapshot_url) && !fileUrl(row.clip_url) && <span className="muted">—</span>}
+                </td>
+                <td>
+                  <EventVerdict row={row} verdicts={verdicts} />
                 </td>
                 <td>
                   {row.id && (

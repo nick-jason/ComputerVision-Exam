@@ -28,7 +28,7 @@ from app import _apply_pipeline_result, evaluate_behaviors
 
 from ..alerts import Alerter
 from ..behaviors.suspicious import SuspicionScorer
-from ..events import EventManager, share_recording
+from ..events import EventManager, share_snapshot
 from ..logger import EventLogger
 from ..overlay import describe_tags, draw_phone_boxes, draw_pose
 from ..recorder import Recorder
@@ -368,23 +368,6 @@ class FrameService:
         draw_phone_boxes(record_frame, self._phone_boxes)
         self.recorder.add_frame(record_frame, frame_time)
         for event in started:
-            if share_recording(event, self.event_manager.active_events.values(), self.recorder.max_clip_s):
-                continue  # same person, same moment: one snapshot, one clip
-            if self.save_snapshots:
-                event.snapshot_path = self.recorder.save_snapshot(
-                    record_frame,
-                    event.behavior,
-                    event.track_id,
-                    event.started_wall,
-                    start_perf=event.started_perf,
-                )
-                if event.snapshot_path and self._storage_queue is not None:
-                    self._storage_queue.enqueue(
-                        event.snapshot_path,
-                        storage_key_for_local_path(
-                            event.snapshot_path, self._storage_owner
-                        ),
-                    )
             if self.save_clips:
                 event.clip_path = self.recorder.start_clip(
                     event.behavior,
@@ -392,6 +375,27 @@ class FrameService:
                     event.started_perf,
                     event.started_wall,
                 )
+            if self.save_snapshots and not share_snapshot(event, self.event_manager.active_events.values()):
+                event.snapshot_path = self.recorder.save_snapshot(
+                    record_frame,
+                    event.behavior,
+                    event.track_id,
+                    event.started_wall,
+                    start_perf=event.started_perf,
+                )
+                if event.snapshot_path:
+                    # The same moment without overlay, for feedback to train on.
+                    clean = Path(self.output_dir) / "clean" / Path(event.snapshot_path).name
+                    if not clean.exists():
+                        clean.parent.mkdir(parents=True, exist_ok=True)
+                        cv2.imwrite(str(clean), frame)
+                if event.snapshot_path and self._storage_queue is not None:
+                    self._storage_queue.enqueue(
+                        event.snapshot_path,
+                        storage_key_for_local_path(
+                            event.snapshot_path, self._storage_owner
+                        ),
+                    )
         for record in finished:
             self.event_logger.log(record)
         if not self.recorder.is_recording:

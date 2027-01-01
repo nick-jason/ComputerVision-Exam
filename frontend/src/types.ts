@@ -6,6 +6,7 @@ export interface User {
 export interface Seat {
   name: string;
   rect: [number, number, number, number]; // x1,y1,x2,y2 as fractions of the frame
+  quad?: [number, number][]; // 4 dragged corners; rect is then their bounding box
 }
 
 export interface EventMeta {
@@ -69,6 +70,8 @@ export interface AnalysisSummary {
   by_behavior: Record<string, { count: number; duration_s: number }>;
 }
 
+export type Verdict = "correct" | "wrong";
+
 export interface AnalysisJob {
   id: string;
   username?: string;
@@ -80,6 +83,7 @@ export interface AnalysisJob {
   storage_path?: string;
   output_storage_path?: string;
   events?: AnalysisEvent[];
+  feedback?: Record<string, Verdict>; // by event index; only sent to the owner
   created_at?: string;
   started_at?: string | null;
   finished_at?: string | null;
@@ -93,6 +97,7 @@ export interface EventRow {
   behavior: string;
   confidence: number;
   suspicious_score?: number;
+  feedback?: Verdict;
   duration_s: number;
   bbox: number[];
   snapshot_path?: string;

@@ -42,6 +42,14 @@ class TestParseSeats(unittest.TestCase):
         seats = parse_seats([{"name": " A ", "rect": [0.5, 0.6, 0.1, 0.2]}])
         self.assertEqual(seats, [{"name": "A", "rect": [0.1, 0.2, 0.5, 0.6]}])
 
+    def test_quad_sets_the_rect_to_its_bounds(self):
+        quad = [[0.3, 0.1], [0.9, 0.1], [0.7, 0.8], [0.1, 0.8]]
+        seats = parse_seats([{"name": "A", "quad": quad}])
+        self.assertEqual(seats, [{"name": "A", "rect": [0.1, 0.1, 0.9, 0.8], "quad": quad}])
+        for bad in (quad[:3], "xxxx", [[0.1, 1.5]] * 4, [[float("nan"), 0.1]] + quad[1:], [[0.5, 0.5]] * 4):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_seats([{"name": "A", "quad": bad}])
+
     def test_rejects_bad_input(self):
         box = [0.1, 0.1, 0.5, 0.5]
         for bad in (
@@ -128,6 +136,13 @@ class TestSeatMap(unittest.TestCase):
         )
         out = run(self.seats, 2.0, lambda t: {1: person(250, 450)})
         self.assertEqual(out[1], "Back")
+
+    def test_tilted_seat_uses_its_shape_not_its_bounds(self):
+        # A diamond: (150, 150) is inside its bounding box but outside the shape.
+        quad = [[0.5, 0.0], [1.0, 0.5], [0.5, 1.0], [0.0, 0.5]]
+        self.seats.set_seats(parse_seats([{"name": "D", "quad": quad}]))
+        self.assertIsNone(run(self.seats, 2.0, lambda t: {1: person(150, 150)})[1])
+        self.assertEqual(run(self.seats, 2.0, lambda t: {2: person(500, 500)}, start=10.0)[2], "D")
 
     def test_no_seats(self):
         self.seats.set_seats([])

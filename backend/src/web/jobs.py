@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from . import feedback
 from .analysis import AnalysisCancelled, analyze_video_file
 from .events_db import _CREATE_ANALYSIS_JOBS, PostgresEventWriter
 from .storage import SupabaseStorageUploader
@@ -255,8 +256,9 @@ def _run_analysis_job(state: Any, job: dict, load_pipeline: Callable[[], Any]) -
         lock_held = False
         if job.get("_cancel_requested"):
             raise AnalysisCancelled("cancelled by user")
-        # Retain only the annotated output video (like live clips), uploaded
-        # after processing completes; the raw upload is never kept.
+        # Retain the annotated output video (like live clips), uploaded after
+        # processing completes. The raw upload stays on this machine only, and
+        # only for the owner, so feedback can take clean frames from it.
         if (
             state.supabase_url
             and state.service_role_key
@@ -275,6 +277,11 @@ def _run_analysis_job(state: Any, job: dict, load_pipeline: Callable[[], Any]) -
                 output_storage_path = ""
             if job.get("_cancel_requested"):
                 raise AnalysisCancelled("cancelled by user")
+        if job.get("_keep_source"):
+            try:
+                feedback.keep_source(state.owner_output_dir / "feedback", job["id"], temp_path)
+            except OSError as exc:
+                print(f"[analysis] source video not kept: {exc}", file=sys.stderr, flush=True)
         update(status="done", progress=100, summary=summary, finished_at=_now_iso())
     except AnalysisCancelled:
         # Discard partial results (DB rows + retained output) on cancel.
