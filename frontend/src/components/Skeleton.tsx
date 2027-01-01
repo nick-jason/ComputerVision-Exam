@@ -77,11 +77,15 @@ export function VideosTableSkeleton() {
       <div className="log-table-wrap is-loading">
         <table className="log-table videos-table">
           <thead>
-            <tr>{["Uploaded", "File", "Behaviors", "Events", "Media"].map((h) => <th key={h}>{h}</th>)}</tr>
+            <tr>
+              <th className="log-select"><Bone w={17} h={17} r={4} /></th>
+              {["Uploaded", "File", "Behaviors", "Events", "Media", "Action"].map((h) => <th key={h}>{h}</th>)}
+            </tr>
           </thead>
           <tbody>
             {rows(6).map((i) => (
               <tr key={i}>
+                <td className="log-select"><Bone w={17} h={17} r={4} /></td>
                 <td><TimeBones /></td>
                 <td><Bone w={vary(i, [180, 130, 220])} /></td>
                 <td>
@@ -92,11 +96,13 @@ export function VideosTableSkeleton() {
                 </td>
                 <td><Bone w={20} /></td>
                 <td><Bone w={67} h={28} r={999} /></td>
+                <td><Bone w={34} h={34} r={9} /></td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+      <div className="log-pagination"><Bone w={140} /></div>
     </Loading>
   );
 }

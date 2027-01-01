@@ -1533,10 +1533,13 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
 .events-table th:nth-child(8) { width: 168px; } /* thumbnail + Clip pill side by side */
 .events-table th:nth-child(9) { width: 74px; } /* delete button */
 /* Analyzed videos: File and Behaviors share whatever the fixed columns leave. */
-.videos-table { min-width: 760px; }
-.videos-table th:nth-child(1) { width: 140px; }
-.videos-table th:nth-child(4) { width: 100px; }
-.videos-table th:nth-child(5) { width: 130px; }
+.videos-table { min-width: 860px; }
+.videos-table th, .videos-table td { padding-left: 14px; padding-right: 14px; }
+.videos-table th:nth-child(1) { width: 44px; }
+.videos-table th:nth-child(2) { width: 130px; }
+.videos-table th:nth-child(5) { width: 90px; }
+.videos-table th:nth-child(6) { width: 110px; }
+.videos-table th:nth-child(7) { width: 74px; }
 .videos-table .video-file { font-weight: 600; }
 .video-behaviors { display: flex; flex-wrap: wrap; gap: 6px; }
 .log-table td.event-links { overflow: visible; text-overflow: clip; }

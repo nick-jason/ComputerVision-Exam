@@ -1,17 +1,25 @@
 import { useEffect, useState } from "react";
-import { deleteEvent, fetchAnalysisJobs, fetchEvents } from "../api";
+import { deleteAnalysis, deleteEvent, fetchAnalysisJobs, fetchEvents } from "../api";
 import { EventsTable } from "../components/EventsTable";
 import { Icon } from "../components/Icon";
 import { ConfirmDialog } from "../components/Modal";
 import { EventsTableSkeleton, VideosTableSkeleton } from "../components/Skeleton";
 import { StateView } from "../components/StateView";
 import { VideosTable } from "../components/VideosTable";
+import { useRowDeletion } from "../hooks/useRowDeletion";
 import { behaviorLabel } from "../lib/behaviors";
 import type { MediaItem } from "../lib/events";
 import { who } from "../lib/seats";
 import type { AnalysisJob, EventRow } from "../types";
 
 type LogTab = "events" | "videos";
+
+interface ConfirmRequest {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  run: () => void;
+}
 
 /** Owner's saved history: live events and analyzed videos, one tab each. */
 export default function EventLog({
@@ -33,11 +41,24 @@ export default function EventLog({
   // Same meaning as logStatus, for the "Analyzed videos" tab.
   const [jobsStatus, setJobsStatus] = useState<"loading" | "ready" | "error">("loading");
   const [logTab, setLogTab] = useState<LogTab>("events");
-  const [deleteTarget, setDeleteTarget] = useState<EventRow | null>(null);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
-  const [bulkDeleting, setBulkDeleting] = useState(false);
-  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const analyzedVideos = jobs.filter((job) => job.output_storage_path && job.status === "done");
+  const eventRows = useRowDeletion({
+    ids: allEvents.flatMap((e) => (e.id ? [e.id] : [])),
+    noun: "events",
+    deleteRow: deleteEvent,
+    onDeleted: (ids) => {
+      onDeleted(ids);
+      setAllEvents((prev) => prev.filter((e) => !e.id || !ids.has(e.id)));
+    },
+  });
+  const videoRows = useRowDeletion({
+    ids: analyzedVideos.map((job) => job.id),
+    noun: "videos",
+    deleteRow: deleteAnalysis,
+    onDeleted: (ids) => setJobs((prev) => prev.filter((job) => !ids.has(job.id))),
+  });
+  const current = logTab === "events" ? eventRows : videoRows;
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
 
   // Load on open, then poll every 3s while the page is visible.
   useEffect(() => {
@@ -46,16 +67,6 @@ export default function EventLog({
     const timer = window.setInterval(() => void loadAllEvents(), 3000);
     return () => window.clearInterval(timer);
   }, [active]);
-
-  // Drop selections for events that disappeared (deleted elsewhere / polling).
-  useEffect(() => {
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
-      const alive = new Set(allEvents.map((e) => e.id).filter(Boolean) as string[]);
-      const next = new Set([...prev].filter((id) => alive.has(id)));
-      return next.size === prev.size ? prev : next;
-    });
-  }, [allEvents]);
 
   async function loadAllEvents(): Promise<void> {
     fetchAnalysisJobs()
@@ -80,36 +91,43 @@ export default function EventLog({
     void loadAllEvents();
   }
 
-  async function doDeleteSelected(ids: string[]): Promise<void> {
-    setBulkDeleting(true);
-    const deleted = new Set<string>();
-    let failed = 0;
-    // No bulk endpoint: delete a few at a time so a big selection doesn't flood the server.
-    for (let i = 0; i < ids.length; i += 5) {
-      const batch = ids.slice(i, i + 5);
-      const results = await Promise.allSettled(batch.map((id) => deleteEvent(id)));
-      results.forEach((r, j) => (r.status === "fulfilled" ? deleted.add(batch[j]) : (failed += 1)));
-    }
-    onDeleted(deleted);
-    setAllEvents((prev) => prev.filter((e) => !e.id || !deleted.has(e.id)));
-    setSelectedIds((prev) => new Set([...prev].filter((id) => !deleted.has(id))));
-    setDeleteError(failed ? `Could not delete ${failed} of ${ids.length} selected events.` : null);
-    setBulkDeleting(false);
+  function confirmDeleteEvent(row: EventRow): void {
+    const { id } = row;
+    if (!id) return;
+    setConfirm({
+      title: "Delete this event?",
+      message: `Permanently delete this ${behaviorLabel(row.behavior)} log (${who(row)})? Its snapshot/clip files will also be deleted. This cannot be undone.`,
+      confirmLabel: "Delete event",
+      run: () => void eventRows.remove([id]),
+    });
   }
 
-  async function doDeleteOne(row: EventRow): Promise<void> {
-    if (!row.id) return;
-    try {
-      await deleteEvent(row.id);
-      onDeleted(new Set([row.id]));
-      setAllEvents((prev) => prev.filter((e) => e.id !== row.id));
-      setDeleteError(null);
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : "Could not delete this event");
-    }
+  function confirmDeleteVideo(job: AnalysisJob): void {
+    setConfirm({
+      title: "Delete this analyzed video?",
+      message: `${job.filename}: the annotated video, its results and its history events will be permanently deleted, also from Analysis Results. This cannot be undone.`,
+      confirmLabel: "Delete video",
+      run: () => void videoRows.remove([job.id]),
+    });
   }
 
-  const analyzedVideos = jobs.filter((job) => job.output_storage_path && job.status === "done");
+  function confirmDeleteSelected(): void {
+    const { remove } = current;
+    const ids = [...current.selected];
+    const n = ids.length;
+    const text =
+      logTab === "events"
+        ? {
+            title: `Delete ${n} selected ${n === 1 ? "event" : "events"}?`,
+            message: `Permanently delete the ${n} selected event ${n === 1 ? "log" : "logs"}? Their snapshot/clip files will also be deleted. This cannot be undone.`,
+          }
+        : {
+            title: `Delete ${n} analyzed ${n === 1 ? "video" : "videos"}?`,
+            message: `Permanently delete the ${n} selected ${n === 1 ? "video" : "videos"}? Annotated videos, results and history events will be deleted, also from Analysis Results. This cannot be undone.`,
+          };
+    setConfirm({ ...text, confirmLabel: "Delete selected", run: () => void remove(ids) });
+  }
+
   const logTabs: { id: LogTab; label: string; icon: "bell" | "film"; count: number | null }[] = [
     { id: "events", label: "Live events", icon: "bell", count: logStatus === "ready" ? allEvents.length : null },
     { id: "videos", label: "Analyzed videos", icon: "film", count: jobsStatus === "ready" ? analyzedVideos.length : null },
@@ -123,15 +141,15 @@ export default function EventLog({
       >
         <div className="logs-head">
           <h2>Event log</h2>
-          {logTab === "events" && selectedIds.size > 0 && (
+          {current.selected.size > 0 && (
             <div className="events-actions">
-              <span className="logs-selected" role="status">{selectedIds.size} selected</span>
-              <button type="button" className="secondary-btn tone tone-slate" disabled={bulkDeleting} onClick={() => setSelectedIds(new Set())}>
+              <span className="logs-selected" role="status">{current.selected.size} selected</span>
+              <button type="button" className="secondary-btn tone tone-slate" disabled={current.deleting} onClick={() => current.setSelected(new Set())}>
                 Clear
               </button>
-              <button type="button" className="danger-btn" disabled={bulkDeleting} onClick={() => setBulkDeleteOpen(true)}>
+              <button type="button" className="danger-btn" disabled={current.deleting} onClick={confirmDeleteSelected}>
                 <Icon name="trash" size={16} />
-                {bulkDeleting ? "Deleting…" : "Delete selected"}
+                {current.deleting ? "Deleting…" : "Delete selected"}
               </button>
             </div>
           )}
@@ -167,7 +185,7 @@ export default function EventLog({
         </div>
         <div role="tabpanel" id="logs-panel-events" aria-labelledby="logs-tab-events" hidden={logTab !== "events"}>
         {/* Delete failures (single / bulk). */}
-        {deleteError && <p className="error">{deleteError}</p>}
+        {eventRows.error && <p className="error">{eventRows.error}</p>}
         {logStatus === "ready" && logError && (
           <p className="state-stale" role="status">
             <Icon name="info" size={16} />
@@ -207,14 +225,15 @@ export default function EventLog({
         ) : (
           <EventsTable
             events={allEvents}
-            selectedIds={selectedIds}
-            onSelect={setSelectedIds}
-            onDelete={setDeleteTarget}
+            selectedIds={eventRows.selected}
+            onSelect={eventRows.setSelected}
+            onDelete={confirmDeleteEvent}
             onView={onView}
           />
         )}
         </div>
         <div role="tabpanel" id="logs-panel-videos" aria-labelledby="logs-tab-videos" hidden={logTab !== "videos"}>
+          {videoRows.error && <p className="error">{videoRows.error}</p>}
           {jobsStatus === "loading" ? (
             <VideosTableSkeleton />
           ) : jobsStatus === "error" ? (
@@ -243,34 +262,26 @@ export default function EventLog({
               }
             />
           ) : (
-            <VideosTable videos={analyzedVideos} onView={onView} />
+            <VideosTable
+              videos={analyzedVideos}
+              selectedIds={videoRows.selected}
+              onSelect={videoRows.setSelected}
+              onDelete={confirmDeleteVideo}
+              onView={onView}
+            />
           )}
         </div>
       </section>
-      {deleteTarget && (
+      {confirm && (
         <ConfirmDialog
-          title="Delete this event?"
-          message={`Permanently delete this ${behaviorLabel(deleteTarget.behavior)} log (${who(deleteTarget)})? Its snapshot/clip files will also be deleted. This cannot be undone.`}
-          confirmLabel="Delete event"
+          title={confirm.title}
+          message={confirm.message}
+          confirmLabel={confirm.confirmLabel}
           onConfirm={() => {
-            const row = deleteTarget;
-            setDeleteTarget(null);
-            void doDeleteOne(row);
+            setConfirm(null);
+            confirm.run();
           }}
-          onClose={() => setDeleteTarget(null)}
-        />
-      )}
-      {bulkDeleteOpen && (
-        <ConfirmDialog
-          title={`Delete ${selectedIds.size} selected ${selectedIds.size === 1 ? "event" : "events"}?`}
-          message={`Permanently delete the ${selectedIds.size} selected event ${selectedIds.size === 1 ? "log" : "logs"}? Their snapshot/clip files will also be deleted. This cannot be undone.`}
-          confirmLabel="Delete selected"
-          onConfirm={() => {
-            const ids = [...selectedIds];
-            setBulkDeleteOpen(false);
-            void doDeleteSelected(ids);
-          }}
-          onClose={() => setBulkDeleteOpen(false)}
+          onClose={() => setConfirm(null)}
         />
       )}
     </>

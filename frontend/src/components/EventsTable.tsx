@@ -1,20 +1,22 @@
-import { useMemo, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { fileUrl } from "../api";
+import { useLogTable, type LogTableColumns } from "../hooks/useLogTable";
 import { behaviorLabel, durationLines } from "../lib/behaviors";
 import { clipOf, snapshotOf, type MediaItem } from "../lib/events";
-import { formatEventTime, formatLogTime } from "../lib/format";
+import { formatEventTime } from "../lib/format";
 import { who } from "../lib/seats";
-import { TIME_FILTER_ALL, inTimeRange, timeBounds, type TimeFilterValue, type TimeSort } from "../lib/timeFilter";
 import type { EventRow } from "../types";
 import { ConfidenceMeter } from "./ConfidenceMeter";
 import { HeaderFilter } from "./HeaderFilter";
 import { Icon } from "./Icon";
+import { LogTime, NoMatchesRow, SelectAllBox, SelectBox } from "./LogTableParts";
 import { Pagination } from "./Pagination";
-import { StateView } from "./StateView";
 import { TimeFilter } from "./TimeFilter";
 
-const PAGE_SIZE = 25;
+const COLUMNS: LogTableColumns<EventRow> = {
+  timeOf: (row) => row.timestamp,
+  behaviorsOf: (row) => [row.behavior],
+};
 
 /** Saved live events with time/behavior filters, row selection and paging. */
 export function EventsTable({
@@ -30,43 +32,8 @@ export function EventsTable({
   onDelete: (row: EventRow) => void;
   onView: (item: MediaItem | null) => void;
 }) {
-  const [behaviorFilter, setBehaviorFilter] = useState("all");
-  const [timeFilter, setTimeFilter] = useState<TimeFilterValue>(TIME_FILTER_ALL);
-  const [timeSort, setTimeSort] = useState<TimeSort>("newest");
-  const [page, setPage] = useState(1);
-
-  const behaviorOptions = useMemo(
-    () => Array.from(new Set(events.map((e) => e.behavior))).sort(),
-    [events],
-  );
-  const behaviorCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const e of events) counts[e.behavior] = (counts[e.behavior] ?? 0) + 1;
-    return counts;
-  }, [events]);
-  const behaviorFiltered = useMemo(
-    () => (behaviorFilter === "all" ? events : events.filter((row) => row.behavior === behaviorFilter)),
-    [events, behaviorFilter],
-  );
-  // The log refreshes every few seconds, so relative ranges ("last hour") stay current.
-  const filteredEvents = useMemo(() => {
-    const bounds = timeBounds(timeFilter, Date.now());
-    const rows = behaviorFiltered.filter((row) => inTimeRange(row.timestamp, bounds));
-    const ms = (ts: string) => new Date(ts).getTime() || 0;
-    return rows.sort((a, b) => (timeSort === "newest" ? ms(b.timestamp) - ms(a.timestamp) : ms(a.timestamp) - ms(b.timestamp)));
-  }, [behaviorFiltered, timeFilter, timeSort]);
-  const pageCount = Math.max(1, Math.ceil(filteredEvents.length / PAGE_SIZE));
-  const currentPage = Math.min(page, pageCount); // deletes can shrink the list under us
-  const visibleEvents = filteredEvents.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-  const pageSelectableIds = visibleEvents.map((e) => e.id).filter(Boolean) as string[];
-  const pageSelectedCount = pageSelectableIds.filter((id) => selectedIds.has(id)).length;
-  const filtersActive = behaviorFilter !== "all" || timeFilter.preset !== "all";
-
-  function clearFilters(): void {
-    setBehaviorFilter("all");
-    setTimeFilter(TIME_FILTER_ALL);
-    setPage(1);
-  }
+  const table = useLogTable(events, COLUMNS);
+  const pageIds = table.visible.flatMap((row) => (row.id ? [row.id] : []));
 
   return (
     <>
@@ -75,51 +42,13 @@ export function EventsTable({
           <thead>
             <tr>
               <th className="log-select">
-                <input
-                  type="checkbox"
-                  aria-label="Select all events on this page"
-                  checked={pageSelectableIds.length > 0 && pageSelectedCount === pageSelectableIds.length}
-                  ref={(el) => {
-                    if (el) el.indeterminate = pageSelectedCount > 0 && pageSelectedCount < pageSelectableIds.length;
-                  }}
-                  disabled={pageSelectableIds.length === 0}
-                  onChange={(e) => {
-                    const on = e.target.checked;
-                    onSelect((prev) => {
-                      const next = new Set(prev);
-                      pageSelectableIds.forEach((id) => (on ? next.add(id) : next.delete(id)));
-                      return next;
-                    });
-                  }}
-                />
+                <SelectAllBox ids={pageIds} label="Select all events on this page" selected={selectedIds} onSelect={onSelect} />
               </th>
               <th className="th-filter">
-                <TimeFilter
-                  value={timeFilter}
-                  onChange={(v) => {
-                    setTimeFilter(v);
-                    setPage(1);
-                  }}
-                  sort={timeSort}
-                  onSortChange={(v) => {
-                    setTimeSort(v);
-                    setPage(1);
-                  }}
-                  timestamps={behaviorFiltered.map((e) => e.timestamp)}
-                />
+                <TimeFilter {...table.timeFilter} />
               </th>
               <th className="th-filter">
-                <HeaderFilter
-                  label="Behavior"
-                  allLabel="All behaviors"
-                  allCount={events.length}
-                  value={behaviorFilter}
-                  options={behaviorOptions.map((b) => ({ value: b, label: behaviorLabel(b), count: behaviorCounts[b] ?? 0 }))}
-                  onChange={(v) => {
-                    setBehaviorFilter(v);
-                    setPage(1);
-                  }}
-                />
+                <HeaderFilter label="Behavior" allLabel="All behaviors" {...table.behaviorFilter} />
               </th>
               <th>Track</th>
               <th>Duration</th>
@@ -130,55 +59,22 @@ export function EventsTable({
             </tr>
           </thead>
           <tbody>
-            {filteredEvents.length === 0 && (
-              <tr>
-                <td colSpan={9} className="log-empty">
-                  <StateView
-                    kind="no-results"
-                    size="sm"
-                    title="No events match these filters"
-                    description="Try a different behavior or time range."
-                    action={
-                      filtersActive && (
-                        <button type="button" className="secondary-btn" onClick={clearFilters}>
-                          <Icon name="eraser" size={16} />
-                          Clear filters
-                        </button>
-                      )
-                    }
-                  />
-                </td>
-              </tr>
-            )}
-            {visibleEvents.map((row, index) => (
+            {table.visible.length === 0 && <NoMatchesRow colSpan={9} noun="events" onClear={table.clearFilters} />}
+            {table.visible.map((row, index) => (
               <tr
                 key={`${row.timestamp}-${row.behavior}-${index}`}
                 className={row.id && selectedIds.has(row.id) ? "is-selected" : undefined}
               >
                 <td className="log-select">
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${behaviorLabel(row.behavior)} event at ${formatEventTime(row.timestamp)}`}
-                    disabled={!row.id}
-                    checked={!!row.id && selectedIds.has(row.id)}
-                    onChange={(e) => {
-                      const id = row.id;
-                      if (!id) return;
-                      const on = e.target.checked;
-                      onSelect((prev) => {
-                        const next = new Set(prev);
-                        if (on) next.add(id);
-                        else next.delete(id);
-                        return next;
-                      });
-                    }}
+                  <SelectBox
+                    id={row.id}
+                    label={`Select ${behaviorLabel(row.behavior)} event at ${formatEventTime(row.timestamp)}`}
+                    selected={selectedIds}
+                    onSelect={onSelect}
                   />
                 </td>
                 <td className="log-time">
-                  <time dateTime={row.timestamp} title={row.timestamp}>
-                    <span className="log-time-clock">{formatLogTime(row.timestamp).time}</span>
-                    <span className="log-time-date">{formatLogTime(row.timestamp).date}</span>
-                  </time>
+                  <LogTime timestamp={row.timestamp} />
                 </td>
                 <td>
                   <span className="behavior-badge" title={behaviorLabel(row.behavior)}>{behaviorLabel(row.behavior)}</span>
@@ -237,9 +133,7 @@ export function EventsTable({
           </tbody>
         </table>
       </div>
-      {filteredEvents.length > 0 && (
-        <Pagination label="Event log pages" page={currentPage} pageSize={PAGE_SIZE} total={filteredEvents.length} onPage={setPage} />
-      )}
+      {table.pagination.total > 0 && <Pagination label="Event log pages" {...table.pagination} />}
     </>
   );
 }

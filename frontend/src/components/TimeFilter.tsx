@@ -14,6 +14,8 @@ import {
 } from "../lib/timeFilter";
 
 interface Props {
+  /** Header text when no range is applied. */
+  label?: string;
   value: TimeFilterValue;
   onChange: (value: TimeFilterValue) => void;
   sort: TimeSort;
@@ -23,7 +25,7 @@ interface Props {
 }
 
 /** Time column header: quick ranges with counts, a custom from–to range, and sort order. */
-export function TimeFilter({ value, onChange, sort, onSortChange, timestamps }: Props) {
+export function TimeFilter({ label = "Time", value, onChange, sort, onSortChange, timestamps }: Props) {
   const { open, setOpen, pos, triggerRef, menuRef } = useHeaderPopover(300);
   const [from, setFrom] = useState(value.from);
   const [to, setTo] = useState(value.to);
@@ -59,10 +61,10 @@ export function TimeFilter({ value, onChange, sort, onSortChange, timestamps }: 
         className={`hf-trigger${filtered ? " is-active" : ""}${open ? " is-open" : ""}`}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={filtered ? `Time: ${timeFilterLabel(value)}` : "Filter or sort by time"}
+        title={filtered ? `${label}: ${timeFilterLabel(value)}` : "Filter or sort by time"}
         onClick={() => setOpen((o) => !o)}
       >
-        <span>{filtered ? timeFilterShortLabel(value) : "Time"}</span>
+        <span>{filtered ? timeFilterShortLabel(value) : label}</span>
         {/* {sort === "oldest" && <span className="hf-sort-hint" aria-label="oldest first">↑</span>} */}
         <Icon name="chevronDown" size={14} />
       </button>
@@ -97,7 +99,7 @@ export function TimeFilter({ value, onChange, sort, onSortChange, timestamps }: 
               ))}
             </div>
 
-            <div className="hf-menu-title">Show events from</div>
+            <div className="hf-menu-title">Show from</div>
             {TIME_PRESETS.map((p) => {
               const v: TimeFilterValue = { ...TIME_FILTER_ALL, preset: p.value };
               const isSel = value.preset === p.value;
