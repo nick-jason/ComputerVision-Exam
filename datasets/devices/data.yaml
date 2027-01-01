@@ -1,0 +1,8 @@
+path: datasets/devices
+train: images/train
+val: images/val
+
+names:
+  0: cell phone
+  1: earbuds
+  2: smartwatch

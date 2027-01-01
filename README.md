@@ -8,7 +8,7 @@ send a message.
 
 There are two ways to use it:
 
-| | **Desktop app** (`app.py`) | **Web app** (`server.py` + `web/`) |
+| | **Desktop app** (`backend/app.py`) | **Web app** (`backend/server.py` + `frontend/`) |
 |---|---|---|
 | Camera | Webcam or video file on this PC | Webcam in the browser |
 | Display | OpenCV window | Web page with a live overlay and event log |
@@ -41,13 +41,15 @@ long enough. All thresholds are in [`config.yaml`](config.yaml) under `threshold
 
 | Tag | Event name | What triggers it |
 |---|---|---|
-| `HEAD` | `head_motion` | Head moving or turning, sustained ≥0.8 s |
-| `BODY` | `body_motion` | Body moving, sustained ≥0.8 s |
+| `HEAD` | `head_motion` | Head moving or turning, sustained ≥1.2 s |
+| `BODY` | `body_motion` | Body moving, sustained ≥1.2 s |
 | `HAND` | `hand_to_body` | A wrist held close to the torso for ≥1 s |
 | `PHONE` | `phone_use` | A detected phone near the hand or head for ≥1.5 s |
+| `BUDS` | `earbuds` | Detected earbuds at the ear *(needs a custom-trained detector model; see `PANDUAN_TRAINING.md`)* |
+| `WATCH` | `smartwatch` | Detected smartwatch at a wrist *(needs a custom-trained detector model; see `PANDUAN_TRAINING.md`)* |
 | `TALK` | `talking` | The mouth repeatedly opening and closing (face landmarks) |
 | `INTERACT` | `interaction` | Two people close together and facing each other for ≥1 s |
-| `SLEEP` | `sleeping` | Lying down or head down and still for several seconds |
+| `SLEEP` | `sleeping` | Lying down or head down and still for several seconds, with eyes closed when face landmarks are available |
 | `WALK` | `walking` | Moving across the frame with a walking gait |
 | `STAND` | `stand_up` | Standing up from a seated position |
 | `RAISE` | `hand_raise` | A hand held up above head level for ≥1 s |
@@ -61,6 +63,55 @@ to `thresholds.rules` in `config.yaml`.
 
 When several behaviors start together for the same person, they share one
 snapshot and clip and are logged as one row, for example `hand_to_body+phone_use`.
+A clip is at most 30 seconds, pre-roll included (`recording.max_clip_s`); a longer
+event is cut there. The log row keeps the full start and end times, and when a
+row holds several events its Duration column lists each event's own duration.
+
+Each person also gets a **suspicious score (0–100)** that builds up and fades.
+While a signal is active it adds points every second, and the total halves in
+about 10 seconds once the signals stop:
+
+| Signal | Points per second | Held alone, reaches 50 after about |
+|---|---|---|
+| Phone use, earbuds | 30 | 2 s |
+| Interaction, sleeping | 10 | 6 s |
+| Head turn / lean (one shared bucket) | 8 | 8 s |
+| Smartwatch | 4 | 27 s |
+
+Ordinary movement adds nothing. A `suspicious` event starts when the score
+reaches `thresholds.suspicious_threshold` (50) and ends when it fades to
+`suspicious_off` (30); its row carries the reasons. Only phone use, earbuds,
+sleeping and `suspicious` episodes are logged and recorded
+(`thresholds.suspicious_record`); the other rules only tag the overlay. Rates and
+fade speed are `suspicious_weights` and `suspicious_tau_s`.
+
+In the web app (Live page and the annotated video from Video Analysis) each
+person's box shows their score: **green** below 25, **yellow** from 25, and
+**red with a thicker line** from 50. The label above it reads
+`<seat or #id> · <score> · <what they are doing>`, for example
+`Seat 3 · 72 · Phone use, Talking`. The desktop app keeps its short tags.
+
+### Seats (web app)
+
+Click **Edit seats** on the Live page (or pick a video on Video Analysis), drag
+one box per seat and name it. A person whose shoulders stay in a box for 1.5 s is
+labeled with that name, and loses it after 3 s outside. Their score follows the
+seat if the tracker gives them a new number. Seats are saved in your
+browser. Redraw them if you move the camera or flip **Mirror view**.
+
+On Video Analysis you can let the server find the seats: pick a frame with the
+slider and click **Detect seats**. Every person and every visible empty chair
+gets a box, numbered `Seat 1` from the front row to the back, left to right.
+Set **Front row is at the** bottom or top of the picture to match the camera.
+Check the boxes, fix them (draw a missing one, delete wrong ones, rename), then
+click **Seats are correct, analyze video**. Chairs hidden behind desks are often
+missed, and a detector model trained only on phones/earbuds/watches cannot
+find seats; draw them by hand then.
+
+Set `events.log_enabled: false` (desktop) to run pure live analysis with alerts
+and no recording or log at all. In the web app, the showcase account already runs
+live-only: it gets the browser beep, but never sends Telegram or Discord
+webhooks. Offline video analysis logs the same events as live.
 
 ---
 
@@ -69,13 +120,17 @@ snapshot and clip and are logged as one row, for example `hand_to_body+phone_use
 **You need:** Windows, Python 3.13 and a webcam. An NVIDIA GPU is optional;
 CUDA is used automatically when available, otherwise the CPU.
 
-The project uses its own virtual environment in `venv\`. Activate it in every
-new PowerShell window, or call `.\venv\Scripts\python.exe` instead of `python`.
+The project has two folders: `backend/` (all Python, config, models and
+data) and `frontend/` (the web page). It uses its own virtual environment in
+`venv\` at the root. Activate it in every new PowerShell window, then work
+from `backend\` for every Python command in this README (they use paths such as
+`config.yaml` and `models/` relative to that folder).
 
 ```powershell
 cd "C:\Users\VICTUS\Documents\Main\Learning AI\LiveComputerVision"
 .\venv\Scripts\Activate.ps1
-python --version          # should be 3.13.x from .\venv\Scripts\python.exe
+cd backend
+python --version          # should be 3.13.x from the venv
 
 # PyTorch with CUDA 12.8, then everything else at the tested versions
 python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
@@ -159,19 +214,21 @@ only the owner's event snapshots and clips are saved.
 You need **Node 18+** for the frontend. Use two terminals:
 
 ```powershell
-# Terminal 1: backend (venv active)
+# Terminal 1: backend (venv active, inside backend\)
 python -m pip install -r requirements-web.txt
 Copy-Item .env.example .env     # then set LCV_OWNER_PASSWORD and LCV_SHOWCASE_PASSWORD
 python server.py                # API on http://127.0.0.1:8000
 
 # Terminal 2: frontend
-cd web
+cd frontend
 npm install
 npm run dev                     # open http://localhost:5173
 ```
 
 Sign in as `owner` or `showcase`. If the passwords in `.env` are empty,
-development defaults are used and the server prints a warning.
+development defaults are used and the server prints a warning. The server refuses
+to start on any `--host` other than this machine while an account still has a
+default password.
 
 For **local testing only**, add `LCV_ALLOW_QUICK_LOGIN=true` to `.env` and
 restart the backend to get one-click **Login as owner** / **Login as showcase**
@@ -184,7 +241,7 @@ buttons. Turn it off before exposing the server to the internet.
 | Live analysis | Yes | Yes, up to 5 minutes per session (`web.showcase_session_max_s`) |
 | Events saved | Yes, in `events/owner/` (or Supabase) | Never; only a log in the browser |
 | Event log page | Yes | No |
-| Video analysis uploads | Yes | Yes (annotated output kept in Storage; original discarded) |
+| Video analysis uploads | Yes | Yes (annotated output kept in Storage; original discarded), one at a time |
 
 There are exactly these two accounts, with no sign-up. Only one live
 session can run at a time, because both share one GPU pipeline.
@@ -230,9 +287,9 @@ Analysis keeps running while you look at other pages.
 ### Put it online (free, from your own PC)
 
 ```powershell
-cd web
-npm run build                    # builds the page into web/dist
-cd ..
+cd frontend
+npm run build                    # builds the page into frontend/dist
+cd ..\backend
 python server.py                 # now serves the page and the API on :8000
 cloudflared tunnel --url http://127.0.0.1:8000   # free HTTPS link; keep the PC awake
 ```
@@ -269,7 +326,7 @@ The browser never talks to Supabase directly, and no Supabase keys are in
 the frontend.
 
 1. Create a Supabase project and a **private** bucket named `event-media`.
-2. In the dashboard's **SQL Editor**, run [`supabase/schema.sql`](supabase/schema.sql) once.
+2. In the dashboard's **SQL Editor**, run [`backend/supabase/schema.sql`](backend/supabase/schema.sql) once.
 3. In `.env`, set:
    - `SUPABASE_DATABASE_URL`: the **Session pooler** connection string
    - `SUPABASE_URL`
@@ -388,6 +445,7 @@ Performance notes and measurements are in [`OPTIMIZATION_PLAN.md`](OPTIMIZATION_
 ## Tests
 
 ```powershell
+cd backend
 python -m unittest discover -s tests -v
 ```
 
@@ -430,7 +488,7 @@ lookup), offline video analysis, and the web server, login and storage.
 
 | Problem | Fix |
 |---|---|
-| `http://127.0.0.1:8000` shows 404 or a JSON message | In development, the backend only serves the API. Open `http://localhost:5173`, or run `npm run build` in `web/` and restart `python server.py`. |
+| `http://127.0.0.1:8000` shows 404 or a JSON message | In development, the backend only serves the API. Open `http://localhost:5173`, or run `npm run build` in `frontend/` and restart `python server.py`. |
 | "Loading models…" for a long time | Normal on the first connection after the server starts. |
 | Analysis lags | Compare the **pose** and **total** times under the video. If total stays high, raise `detect_every_n`, lower `imgsz` to 480, or set `cudnn_benchmark: true`, then restart the backend. |
 | "Another analysis session is already active" | Only one live session can run at a time. Stop the other one, or wait for it to end. |
@@ -444,44 +502,46 @@ lookup), offline video analysis, and the web server, login and storage.
 ## Project layout
 
 ```
-app.py                desktop app: command line, main loop, behaviors → events → recording
-server.py             web backend (FastAPI): login, /ws/stream frames, event log, video analysis and media
-config.yaml           all settings and thresholds
+venv/                 Python virtual environment (not in git)
 
-src/
-  capture.py          camera/video reader on its own thread (always the newest frame)
-  device.py           GPU/CPU selection
-  models.py           YOLO pose and phone models, MediaPipe face model, TensorRT/ONNX lookup
-  pipeline.py         one background worker: pose + phone + face per frame
-  tracking.py         per-person history of poses, faces and phone sightings
-  geometry.py         keypoint maths (distances, head crop, mouth opening)
-  behaviors/          the rules: motion, hand_to_body, phone_use, talking, interaction, posture (sleep/walk), movement (turn/lean/hidden/stand/raise)
-  events.py           event start/end/cooldown logic
-  logger.py           events.csv / events.jsonl
-  recorder.py         snapshots and pre/post-roll clips (background writer)
-  alerts.py           beep, Telegram, Discord
-  overlay.py          desktop drawing: skeleton, boxes, tags, info panel
-  web/                web backend parts: accounts, frame service, offline video analysis, Supabase database and storage
+backend/              everything Python; run all Python commands from here
+  app.py              desktop app: command line, main loop, behaviors → events → recording
+  server.py           web backend (FastAPI): login, /ws/stream frames, event log, video analysis and media
+  config.yaml         all settings and thresholds
+  .env / .env.example secrets and web settings (.env is not in git)
+  requirements.txt    exact Python package versions
+  requirements-web.txt  extra packages for the web backend
+  src/
+    capture.py        camera/video reader on its own thread (always the newest frame)
+    device.py         GPU/CPU selection
+    models.py         YOLO pose and phone models, MediaPipe face model, TensorRT/ONNX lookup
+    pipeline.py       one background worker: pose + phone + face per frame
+    tracking.py       per-person history of poses, faces and phone sightings
+    geometry.py       keypoint maths (distances, head crop, mouth opening)
+    behaviors/        the rules: motion, hand_to_body, phone_use, talking, interaction, posture (sleep/walk), movement (turn/lean/hidden/stand/raise), suspicious score
+    seats.py          seat boxes and which person sits in which seat
+    events.py         event start/end/cooldown logic
+    logger.py         events.csv / events.jsonl
+    recorder.py       snapshots and pre/post-roll clips (background writer)
+    alerts.py         beep, Telegram, Discord
+    overlay.py        desktop drawing: skeleton, boxes, tags, info panel
+    web/              web backend parts: accounts, frame service, offline video analysis, Supabase database and storage
+  tools/
+    export_onnx.py    optional ONNX build (recommended optimization)
+    export_engines.py optional TensorRT build
+    benchmark.py      camera, inference and app speed measurements
+    backfill_supabase.py  import past owner events into Supabase
+  tests/              unit tests (no camera, GPU or models needed)
+  supabase/schema.sql Supabase tables, security rules and bucket (run once)
+  models/             model files (not in git)
+  events/             logs, snapshots and clips (not in git)
+  data/               web login database when not using Supabase (not in git)
 
-web/                  web frontend (React + Vite + TypeScript)
+frontend/             web frontend (React + Vite + TypeScript); run npm commands from here
   src/App.tsx         the shell: login, Live and Event log pages
   src/pages/          Analysis (upload a video) and Results pages
   src/overlay.ts      draws skeletons and tags on the video
   src/api.ts          calls to the backend
-
-tools/
-  export_onnx.py      optional ONNX build (recommended optimization)
-  export_engines.py   optional TensorRT build
-  benchmark.py        camera, inference and app speed measurements
-  backfill_supabase.py  import past owner events into Supabase
-
-tests/                unit tests (no camera, GPU or models needed)
-supabase/schema.sql   Supabase tables, security rules and bucket (run once)
-models/               model files (not in git)
-events/               logs, snapshots and clips (not in git)
-data/                 web login database when not using Supabase (not in git)
-requirements.txt      exact Python package versions
-requirements-web.txt  extra packages for the web backend
 ```
 
 ---
