@@ -538,8 +538,11 @@ backend/              everything Python; run all Python commands from here
   data/               web login database when not using Supabase (not in git)
 
 frontend/             web frontend (React + Vite + TypeScript); run npm commands from here
-  src/App.tsx         the shell: login, Live and Event log pages
-  src/pages/          Analysis (upload a video) and Results pages
+  src/App.tsx         wires sign-in, routing and state shared between pages
+  src/pages/          one file per page: Login, Live, EventLog, Analysis, Results
+  src/components/     page parts: header/sidebar (AppShell), tables, panels, dialogs
+  src/hooks/          sign-in, camera + analysis session, recent events
+  src/lib/            small helpers: formatting, routes, filters, theme
   src/overlay.ts      draws skeletons and tags on the video
   src/api.ts          calls to the backend
 ```

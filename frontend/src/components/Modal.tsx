@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import type { ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 
 const FOCUSABLE =
@@ -51,7 +52,8 @@ export function Modal({ title, onClose, children, narrow }: { title: string; onC
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  return (
+  // On <body>, so no page container can clip it or stack above it.
+  return createPortal(
     <div className="viewer-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={cardRef}
@@ -69,7 +71,8 @@ export function Modal({ title, onClose, children, narrow }: { title: string; onC
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
