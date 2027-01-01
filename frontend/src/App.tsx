@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { logout } from "./api";
 import { AppShell } from "./components/AppShell";
 import { MediaViewer } from "./components/MediaViewer";
-import { StateView } from "./components/StateView";
+import { AppSkeleton } from "./components/Skeleton";
 import { useAuth } from "./hooks/useAuth";
 import { useLiveSession } from "./hooks/useLiveSession";
 import { useRecentEvents } from "./hooks/useRecentEvents";
@@ -38,11 +38,7 @@ export default function App() {
   }
 
   if (!authChecked) {
-    return (
-      <div className="page loading-state">
-        <StateView kind="loading" title="Loading…" size="sm" />
-      </div>
-    );
+    return <AppSkeleton />;
   }
 
   if (!user) {
@@ -73,6 +69,7 @@ export default function App() {
           isOwner={isOwner}
           session={session}
           events={recent.events}
+          eventsLoading={recent.loading}
           eventsError={recent.error}
           viewingKey={viewer?.key}
           onView={setViewer}

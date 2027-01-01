@@ -7,6 +7,7 @@ import {
 } from "../api";
 import { ConfirmDialog } from "../components/Modal";
 import { Icon } from "../components/Icon";
+import { ResultsSkeleton } from "../components/Skeleton";
 import { StateView } from "../components/StateView";
 import { JobDetail, STATUS_LABEL, StatusBadge, active, when } from "../components/JobDetail";
 import type { AnalysisJob } from "../types";
@@ -234,7 +235,7 @@ export default function Results() {
           }
         />
       ) : !loaded ? (
-        <StateView kind="loading" title="Loading analysis results…" />
+        <ResultsSkeleton />
       ) : jobs.length === 0 ? (
         <StateView
           kind="empty"

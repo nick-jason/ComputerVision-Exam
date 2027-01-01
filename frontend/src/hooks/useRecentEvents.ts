@@ -8,11 +8,13 @@ import type { EventRow, User } from "../types";
  */
 export function useRecentEvents(user: User | null) {
   const [events, setEvents] = useState<EventRow[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function load(silent = false): Promise<void> {
     try {
       setEvents(await fetchEvents(30));
+      setLoaded(true);
       setError(null);
     } catch (err) {
       if (!silent) setError(err instanceof Error ? err.message : "Could not load events");
@@ -31,5 +33,6 @@ export function useRecentEvents(user: User | null) {
     setEvents((prev) => prev.filter((e) => !e.id || !ids.has(e.id)));
   }
 
-  return { events, error, load, remove };
+  // An error ends the wait too: the message replaces the placeholder.
+  return { events, loading: !loaded && !error, error, load, remove };
 }

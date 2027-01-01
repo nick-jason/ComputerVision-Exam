@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { LIVE_STATE_LABEL, type LiveState } from "../lib/liveState";
+import { readNavCollapsed, saveNavCollapsed } from "../lib/navCollapsed";
 import type { Page } from "../lib/routes";
 import type { Theme } from "../lib/theme";
 import type { User } from "../types";
@@ -89,13 +90,7 @@ export function AppShell({
   onLogout: () => void;
   children: ReactNode;
 }) {
-  const [navCollapsed, setNavCollapsed] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem("lcv-nav-collapsed") === "1";
-    } catch {
-      return false;
-    }
-  });
+  const [navCollapsed, setNavCollapsed] = useState(readNavCollapsed);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const accountRef = useRef<HTMLDivElement>(null);
@@ -135,11 +130,7 @@ export function AppShell({
   function toggleNav(): void {
     setNavCollapsed((prev) => {
       const next = !prev;
-      try {
-        window.localStorage.setItem("lcv-nav-collapsed", next ? "1" : "0");
-      } catch {
-        // Non-fatal: collapse still works for this session.
-      }
+      saveNavCollapsed(next);
       return next;
     });
   }

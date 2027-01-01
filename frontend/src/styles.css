@@ -542,10 +542,6 @@ h2 { font-size: 1.05rem; }
 .app-shell.collapsed .sidebar-nav .nav-group-label + .nav-btn { margin-top: 4px; }
 .app-shell.collapsed .sidebar-nav > .nav-group-label:not(:first-child) + .nav-btn { margin-top: 14px; }
 
-/* Legacy page wrapper (loading state) */
-.page { max-width: 1280px; margin: 0 auto; padding: 20px; }
-.loading-state { display: grid; place-items: center; min-height: 60vh; color: var(--muted); }
-
 /* ----- Mobile: off-canvas drawer + backdrop ----- */
 @media (max-width: 900px) {
   .sidebar,
@@ -2193,7 +2189,7 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
 .conf-value { font-family: var(--mono); font-size: 0.82rem; font-weight: 600; color: var(--text); min-width: 3ch; }
 
 /* ============================================================
-   State views — loading / empty / no results / error.
+   State views — empty / no results / error.
    <StateView size="lg"> is a dashed card for a page's main list;
    size="sm" is a compact row for side panels and job details.
    ============================================================ */
@@ -2217,8 +2213,6 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
 .state-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 4px; }
 
 /* Kinds */
-.state-loading { border-style: solid; }
-.state-loading .state-icon { background: transparent; box-shadow: none; }
 .state-no-results .state-icon { background: var(--surface-2); color: var(--muted); box-shadow: 0 0 0 6px color-mix(in srgb, var(--surface-2) 50%, transparent); }
 .state-error { border-style: solid; border-color: color-mix(in srgb, var(--danger) 45%, transparent); background: var(--danger-soft); }
 .state-error .state-icon { background: var(--surface); color: var(--danger-text); box-shadow: none; }
@@ -2239,22 +2233,13 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
   .state-sm .state-actions { margin-left: 48px; }
 }
 
-/* Spinner */
-.state-spinner {
-  width: 26px; height: 26px; border-radius: 50%;
-  border: 3px solid var(--border); border-top-color: var(--accent);
-  animation: state-spin 0.8s linear infinite;
-}
-.state-sm .state-spinner { width: 20px; height: 20px; border-width: 2.5px; }
-@keyframes state-spin { to { transform: rotate(360deg); } }
 @keyframes state-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .state-view { animation: none; }
-  .state-spinner { animation-duration: 2.4s; }
+}
 }
 
 /* Where states sit inside existing containers */
-.loading-state .state-view { width: auto; border: none; background: none; }
 .log-table td.log-empty { padding: 20px 16px; text-align: left; }
 .log-table td.log-empty .state-view { border: none; background: none; padding: 8px 0; justify-content: center; }
 .log-table td.log-empty .state-actions { margin-left: 16px; }
@@ -2269,3 +2254,27 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
 }
 .state-stale .link-btn { min-height: 0; padding: 0; margin-left: auto; color: inherit; text-decoration: underline; }
 .state-view.state-bare { border: none; background: var(--surface-2); }
+
+/* ---------- Loading skeletons (Skeleton.tsx) ---------- */
+.bone {
+  display: inline-block;
+  flex: none;
+  max-width: 100%;
+  vertical-align: middle;
+  border-radius: 6px;
+  --bone: var(--surface-3);
+  --bone-shine: color-mix(in srgb, var(--surface-3) 45%, var(--surface));
+  background: linear-gradient(90deg, var(--bone) 35%, var(--bone-shine) 50%, var(--bone) 65%) 0 0 / 300% 100%;
+  animation: bone-shimmer 1.6s linear infinite;
+}
+@keyframes bone-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+.sidebar .bone { --bone: rgba(255, 255, 255, 0.12); --bone-shine: rgba(255, 255, 255, 0.2); }
+.bone-stack { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+.bone-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 26px; }
+.bone-field { display: flex; flex-direction: column; gap: 9px; padding-top: 4px; max-width: 100%; }
+.is-loading .bone-row.result-open { justify-content: center; }
+.log-table-wrap.is-loading { overflow: hidden; }
+.is-loading tr:hover, .is-loading li:hover { background: none !important; }
+.is-loading .roster-item { min-height: 62px; }
+.app-skeleton { animation: fade-in 0.2s var(--ease) 0.25s both; }
+.app-skeleton .nav-btn { pointer-events: none; }

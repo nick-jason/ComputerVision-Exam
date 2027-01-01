@@ -1,16 +1,17 @@
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "./Icon";
 
-export type StateKind = "loading" | "empty" | "no-results" | "error";
+export type StateKind = "empty" | "no-results" | "error";
 
-const DEFAULT_ICON: Record<Exclude<StateKind, "loading">, IconName> = {
+const DEFAULT_ICON: Record<StateKind, IconName> = {
   empty: "inbox",
   "no-results": "search",
   error: "info",
 };
 
 /**
- * Shared placeholder for lists and panels: loading, empty, no filter results, error.
+ * Shared placeholder for lists and panels: empty, no filter results, error.
+ * While data is loading, use the matching placeholder from Skeleton.tsx instead.
  *
  * - `size="lg"` (default): a dashed card for a page's main list.
  * - `size="sm"`: a compact inline version for side panels and job details.
@@ -39,14 +40,9 @@ export function StateView({
       className={`state-view state-${kind} state-${size}${bare ? " state-bare" : ""}`}
       role={kind === "error" ? "alert" : "status"}
       aria-live="polite"
-      aria-busy={kind === "loading" || undefined}
     >
       <span className="state-icon" aria-hidden="true">
-        {kind === "loading" ? (
-          <span className="state-spinner" />
-        ) : (
-          <Icon name={icon ?? DEFAULT_ICON[kind]} size={size === "sm" ? 18 : 24} />
-        )}
+        <Icon name={icon ?? DEFAULT_ICON[kind]} size={size === "sm" ? 18 : 24} />
       </span>
       <div className="state-text">
         <p className="state-title">{title}</p>

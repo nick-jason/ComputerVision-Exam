@@ -3,6 +3,7 @@ import { cancelAnalysis, detectSeats, fetchAnalysisJobs, uploadAnalysis } from "
 import { ConfirmDialog } from "../components/Modal";
 import { StatusBadge, active, when } from "../components/JobDetail";
 import { Icon } from "../components/Icon";
+import { JobListSkeleton } from "../components/Skeleton";
 import { StateView } from "../components/StateView";
 import { SeatOverlay, SeatPanel } from "../components/SeatEditor";
 import { loadSeats, numberSeats } from "../lib/seats";
@@ -263,7 +264,7 @@ export default function Analysis() {
 
       <h3 className="jobs-title">Your analysis jobs</h3>
       {listStatus === "loading" ? (
-        <StateView kind="loading" title="Loading your analysis jobs…" />
+        <JobListSkeleton />
       ) : listStatus === "error" && jobs.length === 0 ? (
         <StateView
           kind="error"

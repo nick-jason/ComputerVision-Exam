@@ -21,6 +21,7 @@ export default function Live({
   isOwner,
   session,
   events,
+  eventsLoading,
   eventsError,
   viewingKey,
   onView,
@@ -29,6 +30,7 @@ export default function Live({
   isOwner: boolean;
   session: LiveSession;
   events: EventRow[];
+  eventsLoading: boolean;
   eventsError: string | null;
   viewingKey?: string;
   onView: (item: MediaItem | null) => void;
@@ -188,7 +190,7 @@ export default function Live({
       <aside className="side-col">
         {latest && <SuspiciousPanel frame={latest} />}
         {isOwner ? (
-          <RecentEvents events={events} error={eventsError} viewingKey={viewingKey} onView={onView} />
+          <RecentEvents events={events} loading={eventsLoading} error={eventsError} viewingKey={viewingKey} onView={onView} />
         ) : (
           <SessionLog entries={alertLog} onClear={clearAlertLog} />
         )}

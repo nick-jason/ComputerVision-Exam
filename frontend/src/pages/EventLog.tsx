@@ -3,6 +3,7 @@ import { deleteEvent, fetchAnalysisJobs, fetchEvents } from "../api";
 import { EventsTable } from "../components/EventsTable";
 import { Icon } from "../components/Icon";
 import { ConfirmDialog } from "../components/Modal";
+import { EventsTableSkeleton, VideosTableSkeleton } from "../components/Skeleton";
 import { StateView } from "../components/StateView";
 import { VideosTable } from "../components/VideosTable";
 import { behaviorLabel } from "../lib/behaviors";
@@ -177,7 +178,7 @@ export default function EventLog({
           </p>
         )}
         {logStatus === "loading" ? (
-          <StateView kind="loading" title="Loading events…" />
+          <EventsTableSkeleton />
         ) : logStatus === "error" ? (
           <StateView
             kind="error"
@@ -215,7 +216,7 @@ export default function EventLog({
         </div>
         <div role="tabpanel" id="logs-panel-videos" aria-labelledby="logs-tab-videos" hidden={logTab !== "videos"}>
           {jobsStatus === "loading" ? (
-            <StateView kind="loading" title="Loading videos…" />
+            <VideosTableSkeleton />
           ) : jobsStatus === "error" ? (
             <StateView
               kind="error"

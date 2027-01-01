@@ -4,6 +4,7 @@ import { clipOf, eventKey, isNewEvent, snapshotOf, type MediaItem } from "../lib
 import { formatEventTime } from "../lib/format";
 import type { EventRow } from "../types";
 import { Icon } from "./Icon";
+import { RecentEventsSkeleton } from "./Skeleton";
 import { StateView } from "./StateView";
 
 const MAX_ROWS = 8;
@@ -11,11 +12,13 @@ const MAX_ROWS = 8;
 /** The owner's latest saved events, beside the live video. */
 export function RecentEvents({
   events,
+  loading,
   error,
   viewingKey,
   onView,
 }: {
   events: EventRow[];
+  loading: boolean;
   error: string | null;
   /** Row whose snapshot or clip is open, so it stays highlighted. */
   viewingKey?: string;
@@ -29,7 +32,7 @@ export function RecentEvents({
     <section className="events-panel">
       <div className="roster-head">
         <span className="roster-title">
-          Recent events ({shown.length})
+          Recent events{!loading && ` (${shown.length})`}
           {newCount > 0 && <span className="roster-new-count">&nbsp;•&nbsp;{newCount} new</span>}
         </span>
         <a className="link-btn" href="#/logs">
@@ -37,7 +40,9 @@ export function RecentEvents({
         </a>
       </div>
       {error && <p className="error">{error}</p>}
-      {events.length === 0 ? (
+      {loading ? (
+        <RecentEventsSkeleton />
+      ) : events.length === 0 ? (
         <StateView
           kind="empty"
           size="sm"
