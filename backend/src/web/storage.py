@@ -53,10 +53,7 @@ class SupabaseStorageUploader:
         self._http_delete = http_delete
 
     def _headers(self) -> dict[str, str]:
-        return {
-            "apikey": self.service_key,
-            "Authorization": f"Bearer {self.service_key}",
-        }
+        return {"Authorization": f"Bearer {self.service_key}", "apikey": self.service_key}
 
     def upload_file(self, local_path: str | Path, storage_key: str) -> bool:
         path = Path(local_path)
