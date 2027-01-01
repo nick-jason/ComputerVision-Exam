@@ -12,6 +12,7 @@ import { liveStateOf } from "./lib/liveState";
 import { pageFromHash, type Page } from "./lib/routes";
 import { useTheme } from "./lib/theme";
 import Analysis from "./pages/Analysis";
+import Dashboard from "./pages/Dashboard";
 import EventLog from "./pages/EventLog";
 import Live from "./pages/Live";
 import Login from "./pages/Login";
@@ -48,7 +49,7 @@ export default function App() {
   }
 
   const isOwner = user.role === "owner";
-  const view: Page = isOwner || page === "analysis" || page === "results" ? page : "live"; // showcase saves no live logs, but can use Analysis/Results
+  const view: Page = isOwner || page === "analysis" || page === "results" ? page : "live"; // showcase saves no live logs (so no dashboard either), but can use Analysis/Results
 
   return (
     <>
@@ -77,6 +78,7 @@ export default function App() {
           viewingKey={viewer?.key}
           onView={setViewer}
         />
+        {isOwner && <Dashboard active={view === "dashboard"} liveState={liveStateOf(session)} onView={setViewer} />}
         {isOwner && <EventLog active={view === "logs"} verdicts={verdicts} onView={setViewer} onDeleted={recent.remove} />}
         <div style={{ display: view === "analysis" ? "block" : "none" }}>
           <Analysis />

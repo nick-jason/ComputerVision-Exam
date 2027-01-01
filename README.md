@@ -547,7 +547,7 @@ backend/              everything Python; run all Python commands from here
 
 frontend/             web frontend (React + Vite + TypeScript); run npm commands from here
   src/App.tsx         wires sign-in, routing and state shared between pages
-  src/pages/          one file per page: Login, Live, EventLog, Analysis, Results
+  src/pages/          one file per page: Login, Dashboard, Live, EventLog, Analysis, Results
   src/components/     page parts: header/sidebar (AppShell), tables, panels, dialogs
   src/hooks/          sign-in, camera + analysis session, recent events
   src/lib/            small helpers: formatting, routes, filters, theme

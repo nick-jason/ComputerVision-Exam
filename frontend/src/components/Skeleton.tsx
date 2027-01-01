@@ -178,6 +178,24 @@ export function RecentEventsSkeleton() {
   );
 }
 
+export function DashboardSkeleton() {
+  return (
+    <Loading label="Loading dashboard…">
+      <div className="bento">
+        {["events", "top", "high", "camera", "behaviors", "videos", "latest"].map((area) => (
+          <div key={area} className={`tile tile-${area}`}>
+            <Bone w={110} h={14} />
+            <Bone w={72} h={34} r={8} />
+            {(area === "events" || area === "top") && <span className="bone tile-bone" />}
+            {(area === "behaviors" || area === "latest" || area === "videos") && rows(4).map((i) => <Bone key={i} w="100%" h={22} />)}
+            {(area === "high" || area === "camera") && <Bone w="80%" />}
+          </div>
+        ))}
+      </div>
+    </Loading>
+  );
+}
+
 /** First paint, while the session is being checked. Fades in late so a fast answer shows nothing. */
 export function AppSkeleton() {
   return (

@@ -9,6 +9,7 @@ import { ThemeToggle } from "./ThemeToggle";
 import { TooltipLayer } from "./TooltipLayer";
 
 const NAV: { group: string; items: { page: Page; label: string; ownerOnly?: boolean }[] }[] = [
+  { group: "Overview", items: [{ page: "dashboard", label: "Dashboard", ownerOnly: true }] },
   {
     group: "Live",
     items: [
@@ -37,6 +38,16 @@ function NavIcon({ kind }: { kind: Page }) {
     strokeLinejoin: "round" as const,
     "aria-hidden": true,
   };
+  if (kind === "dashboard") {
+    return (
+      <svg {...common}>
+        <rect x="4" y="4" width="7" height="9" rx="1.5" />
+        <rect x="14" y="4" width="6" height="5" rx="1.5" />
+        <rect x="14" y="12" width="6" height="8" rx="1.5" />
+        <rect x="4" y="16" width="7" height="4" rx="1.5" />
+      </svg>
+    );
+  }
   if (kind === "live") {
     return (
       <svg {...common}>
@@ -216,7 +227,7 @@ export function AppShell({
 
       <aside className="sidebar" id="app-sidebar">
         <nav className="sidebar-nav" aria-label="Pages">
-          {NAV.map(({ group, items }) => (
+          {NAV.filter(({ items }) => isOwner || items.some((item) => !item.ownerOnly)).map(({ group, items }) => (
             <Fragment key={group}>
               <span className="nav-group-label">{group}</span>
               {items
