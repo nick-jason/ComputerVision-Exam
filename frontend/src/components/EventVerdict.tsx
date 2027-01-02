@@ -10,9 +10,9 @@ export function EventVerdict({ row, verdicts }: { row: EventRow; verdicts: Event
   if (!id) return null;
   return (
     <VerdictButtons
-      value={verdicts.given[id] ?? row.feedback}
+      value={id in verdicts.given ? verdicts.given[id] : row.feedback}
       subject={`${behaviorLabel(row.behavior)} by ${who(row)}`}
-      onPick={(verdict) => void verdicts.rate(id, verdict)}
+      onPick={(verdict) => verdicts.rate(id, verdict)}
     />
   );
 }

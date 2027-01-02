@@ -442,8 +442,8 @@ class QuickLoginRequest(BaseModel):
 
 
 class FeedbackIn(BaseModel):
-    verdict: Literal["correct", "wrong", "missed"]
-    index: Optional[int] = Field(None, ge=0)  # which event (correct/wrong)
+    verdict: Literal["correct", "wrong", "missed", "none"]  # none: take the answer back
+    index: Optional[int] = Field(None, ge=0)  # which event (all but missed)
     time_s: Optional[float] = Field(None, ge=0, le=1e6, allow_inf_nan=False)  # missed
     note: str = Field("", max_length=300)
 
@@ -695,6 +695,9 @@ def create_app(
         row = next((r for r in _live_events(user, 500) if r["id"] == event_id), None)
         if row is None:
             raise HTTPException(status_code=404, detail="event not found")
+        if body.verdict == "none":
+            feedback.clear(state.owner_output_dir / "feedback", "live", event_id, _now_iso())
+            return {"frame": False}
         import cv2
 
         name = Path(str(row.get("snapshot_path") or "")).name
@@ -1190,6 +1193,9 @@ def create_app(
         else:
             if body.index is None or body.index >= len(events):
                 raise HTTPException(status_code=422, detail="no such event")
+            if body.verdict == "none":
+                feedback.clear(state.owner_output_dir / "feedback", job_id, body.index, _now_iso())
+                return {"frame": False}
             event = events[body.index]
             entry.update(
                 index=body.index,

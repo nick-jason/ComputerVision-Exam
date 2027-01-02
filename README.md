@@ -278,6 +278,8 @@ session can run at a time, because both share one GPU pipeline.
   `events/owner/feedback/feedback.jsonl`, each with a clean frame in
   `feedback/images/` (label them with `python tools/own_data.py prelabel
   events/owner/feedback`). Those frames stay after the analysis is deleted.
+  Click a chosen ✓ or ✗ again to take it back; its frame is removed too, unless
+  another answer uses it or it is already labeled.
   The Live page and Event log have the same ✓/✗ and "Report missed"; for them
   an overlay-free copy of each snapshot is kept in `events/owner/clean/` until
   its event is deleted.

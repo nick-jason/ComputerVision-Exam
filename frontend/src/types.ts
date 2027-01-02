@@ -73,6 +73,8 @@ export interface AnalysisSummary {
 }
 
 export type Verdict = "correct" | "wrong";
+/** Answers given in this session; null means taken back. */
+export type GivenVerdicts = Record<string, Verdict | null>;
 
 export interface AnalysisJob {
   id: string;

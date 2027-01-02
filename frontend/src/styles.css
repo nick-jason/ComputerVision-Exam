@@ -1959,10 +1959,6 @@ button.person-photo:hover:not(:disabled) { border-color: var(--accent); }
 .result-time { color: var(--text-2); font-size: var(--fs-3); font-variant-numeric: tabular-nums; }
 button.result-seek { gap: 5px; min-height: 30px; padding: 4px 10px; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--text); font-size: var(--fs-3); font-variant-numeric: tabular-nums; }
 button.result-seek:hover:not(:disabled) { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
-.result-events .verdict-cell { display: flex; gap: 6px; }
-.result-events .verdict-btn { width: 34px; min-height: 34px; margin: 0; padding: 0; }
-.verdict-btn.correct[aria-pressed="true"] { background: var(--ok-soft); }
-.verdict-btn.wrong[aria-pressed="true"] { background: var(--danger-soft); }
 @media (max-width: 1180px) {
   .result-grid { grid-template-columns: minmax(0, 1fr); }
   .result-events { max-height: none; }
@@ -1993,10 +1989,20 @@ button.result-seek:hover:not(:disabled) { border-color: var(--accent-fill); back
 .status-processing, .status-queued { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
 .status-cancelled { background: var(--surface-3); border-color: transparent; color: var(--text-2); }
 
-.verdict-cell { white-space: nowrap; }
-.verdict-btn { min-width: 34px; margin-right: 6px; padding: 2px 8px; background: transparent; color: inherit; border: 1px solid var(--border); }
-.verdict-btn.correct[aria-pressed="true"] { border-color: var(--ok); color: var(--ok); }
-.verdict-btn.wrong[aria-pressed="true"] { border-color: var(--danger-text); color: var(--danger-text); }
+/* Correct / wrong: one pill with two halves; the chosen half is filled. */
+.verdict-cell { display: inline-flex; vertical-align: middle; overflow: hidden; border: 1.5px solid var(--border-strong); border-radius: 999px; background: var(--surface); }
+button.verdict-btn,
+button.verdict-btn:hover:not(:disabled),
+button.verdict-btn:active:not(:disabled) { width: 34px; min-height: 31px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text-2); box-shadow: none; transform: none; }
+button.verdict-btn + button.verdict-btn { border-left: 1px solid var(--border); }
+button.verdict-btn.correct:hover:not(:disabled) { background: var(--ok-soft); color: var(--ok); }
+button.verdict-btn.wrong:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger-text); }
+button.verdict-btn.correct[aria-pressed="true"],
+button.verdict-btn.correct[aria-pressed="true"]:hover:not(:disabled) { background: var(--ok); color: var(--surface); }
+button.verdict-btn.wrong[aria-pressed="true"],
+button.verdict-btn.wrong[aria-pressed="true"]:hover:not(:disabled) { background: var(--danger); color: #fff; }
+button.verdict-btn:focus-visible { outline-offset: -3px; box-shadow: none; }
+button.verdict-btn[aria-pressed="true"]:focus-visible { outline-color: currentColor; }
 .missed-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 12px; font-size: var(--fs-3); }
 .missed-form input[type="number"] { width: 90px; }
 

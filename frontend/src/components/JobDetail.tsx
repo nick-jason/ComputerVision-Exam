@@ -1,9 +1,10 @@
 import { useRef, useState } from "react";
 import type { CSSProperties, FormEvent } from "react";
 import { analysisVideoUrl, sendFeedback } from "../api";
+import { useVerdicts } from "../hooks/useVerdicts";
 import { behaviorLabel } from "../lib/behaviors";
 import { formatClock, formatEventTime } from "../lib/format";
-import type { AnalysisJob, Verdict } from "../types";
+import type { AnalysisJob, GivenVerdicts } from "../types";
 import { Icon } from "./Icon";
 import { StatusBadge, active } from "./JobStatus";
 import { ResultEvents } from "./ResultEvents";
@@ -19,8 +20,9 @@ export function JobDetail({
   onCancel: (job: AnalysisJob) => void;
   onDelete: (job: AnalysisJob) => void;
 }) {
-  const [given, setGiven] = useState<Record<string, Verdict>>({});
-  const [verdictError, setVerdictError] = useState<string | null>(null);
+  const { given, error: verdictError, rate } = useVerdicts((index, verdict) =>
+    sendFeedback(job.id, { verdict, index: Number(index) }),
+  );
   const [atS, setAtS] = useState("0.0");
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
@@ -31,20 +33,10 @@ export function JobDetail({
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const events = job.events ?? [];
-  const verdicts = { ...job.feedback, ...given };
+  const verdicts: GivenVerdicts = { ...job.feedback, ...given };
   const checked = events.filter((_, i) => verdicts[i]).length;
   const canReview = job.status === "done" && job.feedback !== undefined; // only sent to the owner
   const hasVideo = !!job.output_storage_path && !videoFailed;
-
-  async function rate(index: number, verdict: Verdict): Promise<void> {
-    try {
-      await sendFeedback(job.id, { verdict, index });
-      setGiven((g) => ({ ...g, [index]: verdict }));
-      setVerdictError(null);
-    } catch (err) {
-      setVerdictError(err instanceof Error ? err.message : "Could not save feedback");
-    }
-  }
 
   async function reportMissed(e: FormEvent): Promise<void> {
     e.preventDefault();
@@ -248,7 +240,7 @@ export function JobDetail({
                 position={position}
                 onSeek={hasVideo ? seek : undefined}
                 verdicts={verdicts}
-                onVerdict={canReview ? (i, v) => void rate(i, v) : undefined}
+                onVerdict={canReview ? (i, v) => rate(String(i), v) : undefined}
               />
             )}
           </div>

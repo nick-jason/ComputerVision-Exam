@@ -1,6 +1,7 @@
 """Owner feedback on analysis results, kept as training material.
 
-``<root>/feedback.jsonl``       one line per answer (the last one per event wins)
+``<root>/feedback.jsonl``       one line per answer (the last one per event wins,
+                                and "none" takes the answer back)
 ``<root>/images/*.jpg``         a clean frame per answer, ready for
                                 ``tools/own_data.py prelabel <root>``
 ``<root>/sources/<job>.<ext>``  the uploaded video, until its analysis is deleted
@@ -66,26 +67,68 @@ def save(root: Path, job_id: str, entry: dict, frame=None) -> bool:
         image = _write_image(root, f"{job_id}-{uuid.uuid4().hex}.jpg", frame)
     elif video_s is not None:
         image = _save_frame(root, job_id, float(video_s))
-    line = json.dumps({"job_id": job_id, **entry, "image": image})
     with _lock:
-        root.mkdir(parents=True, exist_ok=True)
-        with (root / "feedback.jsonl").open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
+        _append(root, {"job_id": job_id, **entry, "image": image})
     return bool(image)
+
+
+def clear(root: Path, job_id: str, index: int | str, at: str) -> None:
+    """Take back the answer on one event, with the frames saved for it.
+
+    A frame stays if another answer uses it, or if it already has labels.
+    """
+    mine = (job_id, str(index))
+    with _lock:
+        images: dict[object, set[str]] = {}  # frames per answer that still counts
+        for number, row in enumerate(_rows(root)):
+            # Missed reports have no index: each line is an answer of its own.
+            key = number if row.get("index") is None else (row.get("job_id"), str(row["index"]))
+            if row.get("verdict") == "none":
+                images.pop(key, None)
+            else:
+                images.setdefault(key, set()).add(Path(str(row.get("image") or "")).name)
+        unused = images.pop(mine, None)
+        if unused is None:
+            return  # nothing to take back
+        _append(root, {"job_id": job_id, "index": index, "verdict": "none", "at": at, "image": ""})
+        for name in unused.difference({""}, *images.values()):
+            path = root / "images" / name
+            if (root / "labels" / f"{path.stem}.txt").exists():
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                print(f"[feedback] could not delete {path}: {exc}", file=sys.stderr, flush=True)
+
+
+def _append(root: Path, row: dict) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "feedback.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(row) + "\n")
+
+
+def _rows(root: Path) -> list[dict]:
+    try:
+        lines = (root / "feedback.jsonl").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    rows = []
+    for line in lines:
+        try:
+            rows.append(json.loads(line))
+        except ValueError:
+            continue  # a half-written line from a killed server
+    return rows
 
 
 def verdicts(root: Path, job_id: str) -> dict[str, str]:
     """``{event index: verdict}`` already given for this job."""
     out: dict[str, str] = {}
-    try:
-        lines = (root / "feedback.jsonl").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return out
-    for line in lines:
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue  # a half-written line from a killed server
-        if row.get("job_id") == job_id and row.get("index") is not None:
+    for row in _rows(root):
+        if row.get("job_id") != job_id or row.get("index") is None:
+            continue
+        if row["verdict"] == "none":
+            out.pop(str(row["index"]), None)
+        else:
             out[str(row["index"])] = row["verdict"]
     return out

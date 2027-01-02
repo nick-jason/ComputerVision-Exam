@@ -63,7 +63,7 @@ export function EventsTableSkeleton() {
                   <Bone w={64} h={48} r={6} />
                   <Bone w={34} h={34} r={9} />
                 </td>
-                <td><Bone w={74} h={26} r={6} /></td>
+                <td><Bone w={72} h={34} r={999} /></td>
                 <td><Bone w={34} h={34} r={9} /></td>
               </tr>
             ))}

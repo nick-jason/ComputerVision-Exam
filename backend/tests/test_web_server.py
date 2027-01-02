@@ -271,6 +271,31 @@ class TestEventsApi(unittest.TestCase):
             self.assertEqual(client.post(url, json={"verdict": "missed"}).status_code, 422)
             self.assertEqual(client.get("/api/analysis/j").json()["feedback"], {"0": "wrong"})
 
+            # Taking the answer back removes its frame, but not the missed report's.
+            images = root / "images"
+            self.assertEqual(client.post(url, json={"verdict": "none", "index": 0}).status_code, 200)
+            self.assertEqual(client.get("/api/analysis/j").json()["feedback"], {})
+            self.assertEqual([p.name for p in images.glob("*.jpg")], ["j-500.jpg"])
+            self.assertEqual(client.post(url, json={"verdict": "none", "index": 1}).status_code, 422)
+            self.assertEqual(client.post(url, json={"verdict": "none"}).status_code, 422)
+
+            # A frame that a missed report shares, or that is already labeled, stays.
+            client.post(url, json={"verdict": "correct", "index": 0})
+            client.post(url, json={"verdict": "missed", "time_s": 0.3, "note": "same moment"})
+            client.post(url, json={"verdict": "none", "index": 0})
+            self.assertTrue((images / "j-300.jpg").exists())
+            event["meta"]["video_s"] = 0.1
+            client.post(url, json={"verdict": "correct", "index": 0})
+            (root / "labels").mkdir()
+            (root / "labels" / "j-100.txt").write_text("")
+            client.post(url, json={"verdict": "none", "index": 0})
+            self.assertTrue((images / "j-100.jpg").exists())
+            (images / "j-100.jpg").unlink()
+
+            client.post(url, json={"verdict": "wrong", "index": 0})
+            self.assertEqual(client.get("/api/analysis/j").json()["feedback"], {"0": "wrong"})
+            (images / "j-100.jpg").unlink()
+
             self.assertEqual(client.delete("/api/analysis/j").status_code, 200)
             self.assertFalse((root / "sources" / "j.mp4").exists())
             self.assertEqual(len(list((root / "images").glob("*.jpg"))), 2)
@@ -289,6 +314,11 @@ class TestEventsApi(unittest.TestCase):
             resp = client.post(url, json={"verdict": "wrong"})
             self.assertEqual(resp.json(), {"frame": True}, resp.text)
             self.assertEqual(client.get("/api/events").json()["events"][0]["feedback"], "wrong")
+            client.post(url, json={"verdict": "correct"})
+            self.assertEqual(client.post(url, json={"verdict": "none"}).status_code, 200)
+            self.assertNotIn("feedback", client.get("/api/events").json()["events"][0])
+            self.assertEqual(list(images.glob("live-*.jpg")), [])
+            client.post(url, json={"verdict": "wrong"})
             self.assertEqual(client.post(url, json={"verdict": "missed"}).status_code, 422)
 
             frame = {"file": ("frame.jpg", _jpeg(), "image/jpeg")}

@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { behaviorLabel } from "../lib/behaviors";
 import { formatClock, formatLogTime } from "../lib/format";
 import { who } from "../lib/seats";
-import type { AnalysisEvent, Verdict } from "../types";
+import type { AnalysisEvent, GivenVerdicts, Verdict } from "../types";
 import { BehaviorList } from "./BehaviorList";
 import { Icon } from "./Icon";
 import { VerdictButtons } from "./VerdictButtons";
@@ -28,8 +28,8 @@ export function ResultEvents({
   /** Where the video is now; the events happening there are highlighted. */
   position: number | null;
   onSeek?: (seconds: number) => void; // omitted: no video to play
-  verdicts: Record<string, Verdict>;
-  onVerdict?: (index: number, verdict: Verdict) => void; // omitted: no feedback buttons
+  verdicts: GivenVerdicts;
+  onVerdict?: (index: number, verdict: Verdict | null) => void; // omitted: no feedback buttons
 }) {
   // `index` is the event's place in the server's list, which feedback refers to.
   const rows = useMemo(
