@@ -36,3 +36,11 @@ export function formatClock(seconds: number): string {
   const total = Math.floor(seconds);
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
+
+/** Share of a whole in whole percent, never 0 or 100 unless it is exactly that. */
+export function percent(part: number, whole: number): string {
+  const value = (part / whole) * 100;
+  if (value > 0 && value < 1) return "<1%";
+  if (value < 100 && value > 99) return ">99%";
+  return `${Math.round(value)}%`;
+}

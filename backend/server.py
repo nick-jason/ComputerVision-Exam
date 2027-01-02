@@ -1155,7 +1155,15 @@ def create_app(
         with state.jobs_lock:
             mine = [j for j in state.jobs.values() if j["username"] == user.username]
         mine.sort(key=lambda j: j.get("created_at") or "", reverse=True)
-        return {"jobs": [_public_job(j, include_events=False) for j in mine]}
+        jobs = [_public_job(j, include_events=False) for j in mine]
+        if user.role == "owner":
+            given = feedback.verdicts_by_job(state.owner_output_dir / "feedback")
+            for job, out in zip(mine, jobs):
+                if out["status"] == "done":  # detections still without a correct/wrong answer
+                    total = len(job.get("events") or [])
+                    out["detections"] = total
+                    out["unchecked"] = total - len(given.get(out["id"], {}))
+        return {"jobs": jobs}
 
     @app.get("/api/analysis/{job_id}")
     def get_analysis_job(job_id: str, request: Request) -> dict:

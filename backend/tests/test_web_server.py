@@ -263,8 +263,16 @@ class TestEventsApi(unittest.TestCase):
         url = "/api/analysis/j/feedback"
         with TestClient(self.app) as client:
             client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+
+            def unchecked():
+                job = client.get("/api/analysis").json()["jobs"][0]
+                self.assertNotIn("events", job)
+                return job["unchecked"], job["detections"]
+
+            self.assertEqual(unchecked(), (1, 1))
             resp = client.post(url, json={"verdict": "wrong", "index": 0})
             self.assertEqual(resp.json(), {"frame": True}, resp.text)
+            self.assertEqual(unchecked(), (0, 1))
             missed = client.post(url, json={"verdict": "missed", "time_s": 0.5, "note": "phone"})
             self.assertEqual(missed.json(), {"frame": True}, missed.text)
             self.assertEqual(client.post(url, json={"verdict": "wrong", "index": 1}).status_code, 422)
@@ -275,6 +283,7 @@ class TestEventsApi(unittest.TestCase):
             images = root / "images"
             self.assertEqual(client.post(url, json={"verdict": "none", "index": 0}).status_code, 200)
             self.assertEqual(client.get("/api/analysis/j").json()["feedback"], {})
+            self.assertEqual(unchecked(), (1, 1))
             self.assertEqual([p.name for p in images.glob("*.jpg")], ["j-500.jpg"])
             self.assertEqual(client.post(url, json={"verdict": "none", "index": 1}).status_code, 422)
             self.assertEqual(client.post(url, json={"verdict": "none"}).status_code, 422)

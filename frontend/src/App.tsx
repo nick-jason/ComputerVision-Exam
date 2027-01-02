@@ -80,7 +80,7 @@ export default function App() {
           viewingKey={viewer?.key}
           onView={setViewer}
         />
-        {isOwner && <Dashboard active={view === "dashboard"} liveState={liveStateOf(session)} onView={setViewer} />}
+        {isOwner && <Dashboard active={view === "dashboard"} liveState={liveStateOf(session)} verdicts={verdicts} onView={setViewer} />}
         {isOwner && <EventLog active={view === "logs"} verdicts={verdicts} onView={setViewer} onDeleted={recent.remove} />}
         <div style={{ display: view === "analysis" ? "block" : "none" }}>
           <Analysis />

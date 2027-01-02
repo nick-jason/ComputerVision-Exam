@@ -1,5 +1,5 @@
 import { fileUrl } from "../api";
-import type { EventRow } from "../types";
+import type { EventRow, GivenVerdicts, Verdict } from "../types";
 import { behaviorLabel } from "./behaviors";
 import { formatEventTime } from "./format";
 
@@ -27,4 +27,9 @@ export function snapshotOf(row: EventRow): MediaItem | null {
 export function clipOf(row: EventRow): MediaItem | null {
   const url = fileUrl(row.clip_url);
   return url ? { kind: "video", url, key: eventKey(row), title: `Clip · ${behaviorLabel(row.behavior)} · ${formatEventTime(row.timestamp)}` } : null;
+}
+
+/** The ✓/✗ on an event. An answer from this session wins over the last loaded one. */
+export function verdictOf(row: EventRow, given: GivenVerdicts): Verdict | null {
+  return row.id && row.id in given ? given[row.id] : (row.feedback ?? null);
 }

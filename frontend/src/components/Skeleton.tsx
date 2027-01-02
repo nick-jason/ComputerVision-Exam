@@ -201,13 +201,13 @@ export function DashboardSkeleton() {
   return (
     <Loading label="Loading dashboard…">
       <div className="bento">
-        {["events", "top", "high", "camera", "behaviors", "videos", "latest"].map((area) => (
+        {["review", "camera", "accuracy", "events", "behaviors", "seats", "videos", "found"].map((area) => (
           <div key={area} className={`tile tile-${area}`}>
             <Bone w={110} h={14} />
-            <Bone w={72} h={34} r={8} />
-            {(area === "events" || area === "top") && <span className="bone tile-bone" />}
-            {(area === "behaviors" || area === "latest" || area === "videos") && rows(4).map((i) => <Bone key={i} w="100%" h={22} />)}
-            {(area === "high" || area === "camera") && <Bone w="80%" />}
+            {(area === "review" || area === "events") && <span className="bone tile-bone" />}
+            {(area === "seats" || area === "behaviors") && rows(4).map((i) => <Bone key={i} w="100%" h={22} />)}
+            {(area === "camera" || area === "accuracy") && <Bone w={120} h={30} r={8} />}
+            {(area === "videos" || area === "found") && <span className="bone tile-bone" />}
           </div>
         ))}
       </div>

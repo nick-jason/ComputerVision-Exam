@@ -269,6 +269,11 @@ session can run at a time, because both share one GPU pipeline.
     you type `DELETE` to confirm.
   - Both remove the database rows, the cloud copies and the local
     snapshot and clip files, and **cannot be undone**.
+- **Dashboard** (owner only, first page after login): live events that scored 50
+  or more and have no ✓/✗ yet, to check one by one; camera status; how many
+  checked detections were right; events over time, per seat and per behavior;
+  and for uploaded videos, the share with detections, what was found
+  and how much of it is checked. It reads the latest 500 events.
 - **Analysis / Results** (both accounts): upload a recording (MP4/WebM/MOV/MKV/AVI;
   limits under `web:` in `config.yaml`). It is processed by the same pipeline
   in a background job; the temporary upload is deleted after processing, except for the owner: it is

@@ -1,4 +1,5 @@
-import type { EventRow } from "../types";
+import type { AnalysisJob, EventRow, GivenVerdicts } from "../types";
+import { verdictOf } from "./events";
 
 export type DashboardRange = "today" | "7d" | "30d";
 
@@ -70,21 +71,74 @@ export function countBehaviors(events: EventRow[]): { behavior: string; count: n
   return [...counts].map(([behavior, count]) => ({ behavior, count })).sort((a, b) => b.count - a.count || a.behavior.localeCompare(b.behavior));
 }
 
+/** Detections per behavior over all the videos, most common first. */
+export function countVideoBehaviors(jobs: AnalysisJob[]): { behavior: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const job of jobs)
+    for (const [behavior, { count }] of Object.entries(job.summary?.by_behavior ?? {})) counts.set(behavior, (counts.get(behavior) ?? 0) + count);
+  return [...counts].map(([behavior, count]) => ({ behavior, count })).sort((a, b) => b.count - a.count || a.behavior.localeCompare(b.behavior));
+}
+
+/** Whole-number axis ticks from 0 to at least `max`, at most six of them. */
+export function axisTicks(max: number): number[] {
+  let step = 1;
+  for (let unit = 1; Math.ceil(max / step) > 5; unit *= 10) step = [1, 2, 5, 10].map((n) => n * unit).find((n) => max / n <= 5) ?? step;
+  return Array.from({ length: Math.max(1, Math.ceil(max / step)) + 1 }, (_, i) => i * step);
+}
+
 export function summarize(all: EventRow[], range: DashboardRange, now: number) {
   const start = rangeStart(range, now);
   const previousStart = dayStart(now, 2 * DAYS[range] - 1);
   const events = all.filter((row) => time(row) >= start).sort((a, b) => time(b) - time(a));
   // At the row limit, older events exist that we did not get.
   const oldest = all.length >= EVENT_LIMIT ? Math.min(...all.map(time)) : -Infinity;
-  const scored = events.filter((row) => row.suspicious_score != null);
   return {
     events,
     /** The range reaches further back than the rows we have. */
     truncated: oldest > start,
     /** Events in the equally long period before, or null when we can't know. */
     previous: oldest > previousStart ? null : all.filter((row) => time(row) >= previousStart && time(row) < start).length,
-    scored: scored.length,
-    high: scored.filter((row) => (row.suspicious_score ?? 0) >= HIGH_SCORE).length,
-    top: scored.reduce<EventRow | null>((best, row) => ((row.suspicious_score ?? 0) > (best?.suspicious_score ?? 0) ? row : best), null),
+    /** Events worth a look, highest score first, then newest. */
+    high: events
+      .filter((row) => (row.suspicious_score ?? 0) >= HIGH_SCORE)
+      .sort((a, b) => (b.suspicious_score ?? 0) - (a.suspicious_score ?? 0)),
+  };
+}
+
+export interface SeatCount {
+  seat: string;
+  count: number;
+  /** Highest suspicious score there, or null when none was scored. */
+  top: number | null;
+}
+
+/** Events per seat, most first. Only seats: track numbers start over in every session. */
+export function countSeats(events: EventRow[]): SeatCount[] {
+  const seats = new Map<string, SeatCount>();
+  for (const { meta, suspicious_score: score } of events) {
+    if (!meta?.seat) continue;
+    const entry = seats.get(meta.seat) ?? { seat: meta.seat, count: 0, top: null };
+    entry.count += 1;
+    if (score != null) entry.top = Math.max(entry.top ?? 0, score);
+    seats.set(meta.seat, entry);
+  }
+  return [...seats.values()].sort(
+    (a, b) => b.count - a.count || (b.top ?? 0) - (a.top ?? 0) || a.seat.localeCompare(b.seat, undefined, { numeric: true }),
+  );
+}
+
+/** How often the checked detections were right, and the behavior with the most wrong ones. */
+export function accuracyOf(events: EventRow[], given: GivenVerdicts) {
+  const checked = events.filter((row) => verdictOf(row, given));
+  const wrong = checked.filter((row) => verdictOf(row, given) === "wrong");
+  const worst = countBehaviors(wrong)[0];
+  return {
+    checked: checked.length,
+    correct: checked.length - wrong.length,
+    worst: worst && {
+      behavior: worst.behavior,
+      wrong: worst.count,
+      checked: countBehaviors(checked).find((b) => b.behavior === worst.behavior)!.count,
+    },
   };
 }

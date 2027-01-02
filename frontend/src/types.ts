@@ -88,6 +88,8 @@ export interface AnalysisJob {
   output_storage_path?: string;
   events?: AnalysisEvent[];
   feedback?: Record<string, Verdict>; // by event index; only sent to the owner
+  detections?: number; // in the job list, for the owner: events found in a finished video
+  unchecked?: number; // how many of those have no ✓/✗ yet
   created_at?: string;
   started_at?: string | null;
   finished_at?: string | null;

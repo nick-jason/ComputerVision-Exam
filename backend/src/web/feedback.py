@@ -123,12 +123,18 @@ def _rows(root: Path) -> list[dict]:
 
 def verdicts(root: Path, job_id: str) -> dict[str, str]:
     """``{event index: verdict}`` already given for this job."""
-    out: dict[str, str] = {}
+    return verdicts_by_job(root).get(job_id, {})
+
+
+def verdicts_by_job(root: Path) -> dict[str, dict[str, str]]:
+    """``{job id: {event index: verdict}}`` for every job with an answer."""
+    out: dict[str, dict[str, str]] = {}
     for row in _rows(root):
-        if row.get("job_id") != job_id or row.get("index") is None:
+        if row.get("index") is None:
             continue
+        given = out.setdefault(str(row.get("job_id")), {})
         if row["verdict"] == "none":
-            out.pop(str(row["index"]), None)
+            given.pop(str(row["index"]), None)
         else:
-            out[str(row["index"])] = row["verdict"]
+            given[str(row["index"])] = row["verdict"]
     return out
