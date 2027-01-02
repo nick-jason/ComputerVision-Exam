@@ -315,7 +315,7 @@ h2 { font-size: var(--fs-2); }
   background: var(--pill-bg-hover);
   color: var(--header-accent);
   box-shadow: var(--pill-shadow-hover);
-  transform: translateY(-2px) scale(1.03);
+  transform: translateY(-1px);
 }
 .app-header .theme-toggle:active:not(:disabled) { transform: scale(0.97); }
 
@@ -343,6 +343,7 @@ h2 { font-size: var(--fs-2); }
   box-shadow: var(--pill-shadow-hover);
   transform: translateY(-1px);
 }
+.user-pill:hover .user-meta span { color: var(--header-text); }
 .user-pill:active:not(:disabled) { transform: scale(0.97); }
 /* No hover-lift while the menu is open (admission .popover-open) */
 .user-pill.open,
@@ -627,11 +628,15 @@ h2 { font-size: var(--fs-2); }
   .layout { grid-template-columns: 1fr; }
 }
 
-/* ---------- Buttons & inputs ---------- */
+/* ---------- Buttons & inputs ----------
+   Hover, for every button: a 1px lift, a slightly deeper fill, and its one border at full
+   strength. Never a second ring around the border: it shows as a double line. */
 :root {
   --btn-radius: 999px;
   --btn-shadow: none;
-  --btn-shadow-hover: 0 4px 14px rgba(var(--accent-rgb), 0.3);
+  /* -soft, one step deeper */
+  --ok-tint: color-mix(in srgb, var(--ok) 20%, transparent);
+  --danger-tint: color-mix(in srgb, var(--danger) 18%, transparent);
 }
 
 /* Primary (default) — flat accent fill with dark ink */
@@ -665,7 +670,7 @@ button .icon, .upload-btn .icon { flex: none; transition: transform 0.25s var(--
 button:hover:not(:disabled),
 .upload-btn:hover {
   background-color: var(--accent-fill-hover);
-  box-shadow: var(--btn-shadow-hover);
+  border-color: var(--text);
   transform: translateY(-1px);
 }
 button:hover:not(:disabled) .icon, .upload-btn:hover .icon { transform: scale(1.1); }
@@ -690,12 +695,11 @@ button:disabled .icon { color: inherit; }
 .stop-btn {
   background-color: var(--danger);
   --btn-shadow: 0 1px 2px rgba(127, 29, 29, 0.2), 0 4px 12px rgba(220, 38, 38, 0.25);
-  --btn-shadow-hover: 0 2px 4px rgba(127, 29, 29, 0.2), 0 8px 20px rgba(220, 38, 38, 0.32);
   color: #fff;
 }
-.stop-btn:hover:not(:disabled) { background-color: #b91c1c; }
+.stop-btn:hover:not(:disabled) { border-color: var(--text); background-color: #c81e1e; }
 
-/* Secondary — neutral outline, fills with the accent on hover */
+/* Secondary — neutral outline */
 .secondary-btn,
 .quick-login .showcase-btn {
   background: var(--surface);
@@ -707,24 +711,22 @@ button:disabled .icon { color: inherit; }
 .secondary-btn .icon, .quick-login .showcase-btn .icon { color: currentColor; }
 .secondary-btn:hover:not(:disabled),
 .quick-login .showcase-btn:hover:not(:disabled) {
-  background: var(--accent-fill);
-  border-color: var(--accent-fill);
-  color: var(--on-accent);
-  box-shadow: var(--btn-shadow-hover);
+  background: var(--surface-2);
+  border-color: var(--accent);
+  color: var(--text);
 }
-/* Danger — red outline + tint, solid red on hover */
+/* Danger — red outline + tint */
 .danger-btn {
   background: var(--danger-soft);
   background-image: none;
   border: 1.5px solid rgba(220, 38, 38, 0.6);
   color: var(--danger-text);
-  box-shadow: 0 1px 2px rgba(127, 29, 29, 0.08);
+  box-shadow: none;
 }
 .danger-btn:hover:not(:disabled) {
-  background: var(--danger);
-  border-color: var(--danger);
-  color: #fff;
-  box-shadow: 0 6px 16px rgba(220, 38, 38, 0.3);
+  background: var(--danger-tint);
+  border-color: var(--danger-text);
+  color: var(--danger-text);
 }
 
 /* Icon-only square button (row delete, modal close) — always outlined */
@@ -744,10 +746,8 @@ button:disabled .icon { color: inherit; }
   background: var(--surface-2);
   border-color: var(--accent);
   color: var(--accent);
-  box-shadow: 0 4px 12px rgba(var(--accent-rgb), 0.16);
 }
 .icon-btn.danger { border-color: rgba(220, 38, 38, 0.5); background: var(--danger-soft); color: var(--danger-text); }
-.icon-btn.danger:hover:not(:disabled) { background: var(--danger); border-color: var(--danger); color: #fff; box-shadow: 0 4px 12px rgba(220, 38, 38, 0.28); }
 
 /* Text link with optional icon */
 .link-btn {
@@ -1958,7 +1958,7 @@ button.person-photo:hover:not(:disabled) { border-color: var(--accent); }
 .is-now .behavior-reason { color: var(--text-2); }
 .result-time { color: var(--text-2); font-size: var(--fs-3); font-variant-numeric: tabular-nums; }
 button.result-seek { gap: 5px; min-height: 30px; padding: 4px 10px; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--text); font-size: var(--fs-3); font-variant-numeric: tabular-nums; }
-button.result-seek:hover:not(:disabled) { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
+button.result-seek:hover:not(:disabled) { border-color: var(--accent); background: var(--surface-2); }
 @media (max-width: 1180px) {
   .result-grid { grid-template-columns: minmax(0, 1fr); }
   .result-events { max-height: none; }
@@ -2059,7 +2059,7 @@ button.verdict-btn[aria-pressed="true"]:focus-visible { outline-color: currentCo
   border-color: var(--accent);
   color: var(--accent);
   box-shadow: none;
-  transform: none;
+  transform: translateY(-1px);
 }
 .log-pagination .pagination-btn:hover:not(:disabled) .icon { transform: none; }
 .log-pagination .pagination-btn.active {
@@ -2150,13 +2150,13 @@ button.verdict-btn[aria-pressed="true"]:focus-visible { outline-color: currentCo
 }
 .event-links .link-btn:hover:not(:disabled),
 .events-head > .link-btn:hover {
-  background: var(--accent-fill);
-  border-color: var(--accent-fill);
-  color: var(--on-accent);
+  background: rgba(var(--accent-rgb), 0.34);
+  border-color: var(--accent);
+  color: var(--accent);
   transform: translateY(-1px);
 }
 .event-links .link-btn.delete-btn { border-color: rgba(220, 38, 38, 0.5); background: var(--danger-soft); color: var(--danger-text); }
-.event-links .link-btn.delete-btn:hover:not(:disabled) { background: var(--danger); border-color: var(--danger); color: #fff; }
+.event-links .link-btn.delete-btn:hover:not(:disabled) { background: var(--danger-tint); border-color: var(--danger-text); color: var(--danger-text); }
 /* Stretch-link rows keep their pill above the overlay */
 .analysis-job-item .event-links .link-btn { position: relative; z-index: 1; }
 
@@ -2189,7 +2189,6 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
 }
 button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-icon-btn):not(:disabled):hover {
   background-color: var(--tone-hover);
-  box-shadow: var(--btn-shadow-hover);
 }
 
 /* Outline */
@@ -2199,18 +2198,11 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
   border-color: rgba(var(--tone-rgb), 0.6);
   color: var(--tone-text);
 }
-.secondary-btn.tone:not(:disabled):hover {
-  background: var(--tone);
-  border-color: var(--tone);
-  color: var(--on-tone);
-  box-shadow: 0 6px 16px rgba(var(--tone-rgb), 0.3);
-}
-/* Showcase login: outline stays, soft tint + lift on hover (no solid fill) */
+.secondary-btn.tone:not(:disabled):hover,
 .quick-login .showcase-btn.tone:not(:disabled):hover {
-  background: rgba(var(--tone-rgb), 0.14);
+  background: rgba(var(--tone-rgb), 0.16);
   border-color: var(--tone);
   color: var(--tone-text);
-  box-shadow: 0 4px 12px rgba(var(--tone-rgb), 0.16);
 }
 .quick-login .showcase-btn.tone:not(:disabled):active { background: rgba(var(--tone-rgb), 0.22); }
 
@@ -2230,9 +2222,9 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
 }
 .event-links .link-btn.tone:not(:disabled):hover,
 .link-btn.pill.tone:hover {
-  background: var(--tone);
+  background: rgba(var(--tone-rgb), 0.16);
   border-color: var(--tone);
-  color: var(--on-tone);
+  color: var(--tone-text);
   text-decoration: none;
   transform: translateY(-1px);
 }
@@ -2245,18 +2237,12 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
 /* ---------- Row action hover (sokourse platform-list style) ----------
    Like Nebular tiny outline buttons: hover keeps the outline colour and adds
    a soft tint of it plus a 1px lift, instead of filling solid. */
-.event-links .link-btn.tone:not(:disabled):hover {
-  background: rgba(var(--tone-rgb), 0.16);
-  border-color: var(--tone);
-  color: var(--tone-text);
-  transform: translateY(-1px);
-}
 .event-links .link-btn.tone:not(:disabled):active { background: rgba(var(--tone-rgb), 0.24); transform: translateY(0); }
 
 .icon-btn.danger { position: relative; }
 .icon-btn.danger:hover:not(:disabled) {
-  background: rgba(240, 68, 56, 0.16);
-  border-color: #f04438;
+  background: var(--danger-tint);
+  border-color: var(--danger-text);
   color: var(--danger-text);
   box-shadow: none;
   transform: translateY(-1px);
@@ -2495,11 +2481,11 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
 .review-now .behavior-reason { margin: -6px 0 0; }
 .review-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; }
 .review-actions button { flex: 1 1 110px; }
-button.review-btn, button.review-btn:hover:not(:disabled) { border: 1.5px solid currentColor; }
-button.review-btn.is-correct { background: var(--ok-soft); color: var(--ok); }
-button.review-btn.is-wrong { background: var(--danger-soft); color: var(--danger-text); }
-button.review-btn.is-correct:hover:not(:disabled) { border-color: var(--ok); background: var(--ok); color: var(--surface); box-shadow: none; }
-button.review-btn.is-wrong:hover:not(:disabled) { border-color: var(--danger); background: var(--danger); color: #fff; box-shadow: none; }
+button.review-btn { border: 1.5px solid; }
+button.review-btn.is-correct { border-color: color-mix(in srgb, var(--ok) 45%, transparent); background: var(--ok-soft); color: var(--ok); }
+button.review-btn.is-wrong { border-color: color-mix(in srgb, var(--danger-text) 45%, transparent); background: var(--danger-soft); color: var(--danger-text); }
+button.review-btn.is-correct:hover:not(:disabled) { border-color: var(--ok); background: var(--ok-tint); }
+button.review-btn.is-wrong:hover:not(:disabled) { border-color: var(--danger-text); background: var(--danger-tint); }
 .review-next { min-width: 0; padding-left: 20px; border-left: 1px solid var(--border); }
 .review-next h4 { margin: 0 0 6px; color: var(--text-2); font-size: var(--fs-3); font-weight: 600; letter-spacing: 0; }
 .review-next ul { margin: 0 -8px 8px; padding: 0; list-style: none; }
