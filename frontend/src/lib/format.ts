@@ -7,6 +7,13 @@ export function formatEventTime(ts: string): string {
   return `${date}, ${time}`;
 }
 
+/** Compact form for narrow lists: today's events show only the time. */
+export function formatRecentTime(ts: string, now: number): string {
+  const d = new Date(ts);
+  const isToday = d.toDateString() === new Date(now).toDateString();
+  return isToday ? formatLogTime(ts).time : formatEventTime(ts);
+}
+
 /** Event-log time cell: local date + time, no microseconds or UTC offset. */
 export function formatLogTime(ts: string): { date: string; time: string } {
   const d = new Date(ts);

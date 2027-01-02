@@ -2,7 +2,7 @@ import { fileUrl } from "../api";
 import type { EventVerdicts } from "../hooks/useEventVerdicts";
 import { behaviorLabel } from "../lib/behaviors";
 import { clipOf, eventKey, isNewEvent, snapshotOf, type MediaItem } from "../lib/events";
-import { formatEventTime } from "../lib/format";
+import { formatEventTime, formatRecentTime } from "../lib/format";
 import type { EventRow } from "../types";
 import { EventVerdict } from "./EventVerdict";
 import { Icon } from "./Icon";
@@ -72,12 +72,11 @@ export function RecentEvents({
                 </div>
                 <div className={`roster-status-line${fresh ? " is-new" : ""}`}>
                   <span className={`status-dot${fresh ? " pulse" : ""}`} aria-hidden="true" />
-                  <span className="status-text">{row.meta?.seat ?? `Track #${row.track_id}`}</span>
-                  <span className="status-sep" aria-hidden="true">—</span>
+                  <span className="status-text">{row.meta?.seat ?? `Person #${row.track_id}`}</span>
                   <span className="status-meta">
                     {row.duration_s.toFixed(1)}s ·{" "}
-                    <time dateTime={row.timestamp} title={row.timestamp}>
-                      {formatEventTime(row.timestamp)}
+                    <time dateTime={row.timestamp} title={formatEventTime(row.timestamp)}>
+                      {formatRecentTime(row.timestamp, now)}
                     </time>
                   </span>
                 </div>

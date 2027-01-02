@@ -142,6 +142,26 @@ class TestFrameService(unittest.TestCase):
             self.assertFalse(out_dir.exists())
             service.close()
 
+    def test_person_box_is_saved_only_with_its_own_snapshot(self):
+        import tempfile
+        from datetime import datetime, timezone
+
+        from src.events import ActiveEvent
+
+        with tempfile.TemporaryDirectory() as tmp:
+            service = FrameService(FakePipeline(), thresholds={}, record_enabled=True, output_dir=tmp)
+            service.save_clips = False
+            wall = datetime.now(timezone.utc)
+            first = ActiveEvent("phone_use", 1, 100.0, wall, 0.9, (-64.0, 48.0, 320.0, 480.0))
+            # Starts a second later, so the recorder reuses the first picture.
+            second = ActiveEvent("phone_use", 2, 101.0, wall, 0.9, (320.0, 48.0, 640.0, 480.0))
+            for event in (first, second):
+                service._record([], self.frame, event.started_perf, [event], [], {})
+            self.assertEqual(first.snapshot_path, second.snapshot_path)
+            self.assertEqual(first.meta["person_box"], [0.0, 0.1, 0.5, 1.0])
+            self.assertNotIn("person_box", second.meta)
+            service.close()
+
     def test_decode_jpeg_roundtrip_and_garbage(self):
         ok, encoded = cv2.imencode(".jpg", self.frame)
         self.assertTrue(ok)

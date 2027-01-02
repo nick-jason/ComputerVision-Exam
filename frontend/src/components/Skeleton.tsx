@@ -40,7 +40,7 @@ export function EventsTableSkeleton() {
           <thead>
             <tr>
               <th className="log-select"><Bone w={17} h={17} r={4} /></th>
-              {["Time", "Behavior", "Confidence", "Media", "Correct?", ""].map((h) => <th key={h}>{h}</th>)}
+              {["Time", "Person", "Behavior", "Confidence", "Media", "Correct?", ""].map((h) => <th key={h}>{h}</th>)}
             </tr>
           </thead>
           <tbody>
@@ -49,14 +49,18 @@ export function EventsTableSkeleton() {
                 <td className="log-select"><Bone w={17} h={17} r={4} /></td>
                 <td><TimeBones /></td>
                 <td>
-                  <span className="bone-stack">
-                    <Bone w={vary(i, [82, 64, 104])} h={26} r={999} />
-                    <Bone w={vary(i, [40, 96, 48])} h={9} />
+                  <span className="person-cell">
+                    <Bone w={48} h={48} r={10} />
+                    <span className="bone-stack">
+                      <Bone w={78} />
+                      <Bone w={92} h={9} />
+                    </span>
                   </span>
                 </td>
+                <td><Bone w={vary(i, [112, 94, 134])} h={26} r={999} /></td>
                 <td><Bone w={96} h={8} r={999} /></td>
                 <td className="event-links">
-                  <Bone w={48} h={36} r={6} />
+                  <Bone w={64} h={48} r={6} />
                   <Bone w={34} h={34} r={9} />
                 </td>
                 <td><Bone w={74} h={26} r={6} /></td>

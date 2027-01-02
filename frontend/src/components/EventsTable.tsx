@@ -2,10 +2,9 @@ import type { Dispatch, SetStateAction } from "react";
 import { fileUrl } from "../api";
 import type { EventVerdicts } from "../hooks/useEventVerdicts";
 import { useLogTable, type LogTableColumns } from "../hooks/useLogTable";
-import { behaviorLabel, durationLines } from "../lib/behaviors";
+import { behaviorDurations, behaviorLabel } from "../lib/behaviors";
 import { clipOf, snapshotOf, type MediaItem } from "../lib/events";
 import { formatEventTime } from "../lib/format";
-import { who } from "../lib/seats";
 import type { EventRow } from "../types";
 import { ConfidenceMeter } from "./ConfidenceMeter";
 import { EventVerdict } from "./EventVerdict";
@@ -13,6 +12,7 @@ import { HeaderFilter } from "./HeaderFilter";
 import { Icon } from "./Icon";
 import { LogTime, NoMatchesRow, SelectAllBox, SelectBox } from "./LogTableParts";
 import { Pagination } from "./Pagination";
+import { PersonCell } from "./PersonCell";
 import { TimeFilter } from "./TimeFilter";
 
 const COLUMNS: LogTableColumns<EventRow> = {
@@ -51,6 +51,7 @@ export function EventsTable({
               <th className="th-filter">
                 <TimeFilter {...table.timeFilter} />
               </th>
+              <th>Person</th>
               <th className="th-filter">
                 <HeaderFilter label="Behavior" allLabel="All behaviors" {...table.behaviorFilter} />
               </th>
@@ -61,7 +62,7 @@ export function EventsTable({
             </tr>
           </thead>
           <tbody>
-            {table.visible.length === 0 && <NoMatchesRow colSpan={7} noun="events" onClear={table.clearFilters} />}
+            {table.visible.length === 0 && <NoMatchesRow colSpan={8} noun="events" onClear={table.clearFilters} />}
             {table.visible.map((row, index) => (
               <tr
                 key={`${row.timestamp}-${row.behavior}-${index}`}
@@ -78,17 +79,23 @@ export function EventsTable({
                 <td className="log-time">
                   <LogTime timestamp={row.timestamp} />
                 </td>
+                <td>
+                  <PersonCell row={row} onView={() => onView(snapshotOf(row))} />
+                </td>
                 <td className="log-wrap">
-                  <span className="behavior-badge" title={behaviorLabel(row.behavior)}>{behaviorLabel(row.behavior)}</span>
-                  <div className="small">{who(row)}</div>
+                  <div className="behavior-list">
+                    {behaviorDurations(row).map(({ behavior, seconds }) => (
+                      <span key={behavior} className="behavior-badge">
+                        {behaviorLabel(behavior)}
+                        {seconds !== undefined && <span className="behavior-time">{seconds.toFixed(1)}s</span>}
+                      </span>
+                    ))}
+                  </div>
                   {row.meta?.reason &&
-                    // Skip a reason the badge already names.
+                    // Skip a reason the badges already name.
                     !behaviorLabel(row.behavior).toLowerCase().includes(behaviorLabel(row.meta.reason).toLowerCase()) && (
-                      <div className="muted small">{behaviorLabel(row.meta.reason)}</div>
+                      <div className="behavior-reason">Reason: {behaviorLabel(row.meta.reason)}</div>
                     )}
-                  {durationLines(row).map((line) => (
-                    <div key={line} className="muted small">{line}</div>
-                  ))}
                 </td>
                 <td>
                   <ConfidenceMeter value={row.confidence} />

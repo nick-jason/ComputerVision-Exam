@@ -389,6 +389,12 @@ class FrameService:
                     if not clean.exists():
                         clean.parent.mkdir(parents=True, exist_ok=True)
                         cv2.imwrite(str(clean), frame)
+                        # Where the person is in this exact picture, as 0-1 fractions.
+                        # event.bbox keeps moving, and a reused picture is from another moment.
+                        h, w = frame.shape[:2]
+                        x1, y1, x2, y2 = np.clip(np.array(event.bbox) / (w, h, w, h), 0.0, 1.0).tolist()
+                        if x2 > x1 and y2 > y1:
+                            event.meta["person_box"] = [round(v, 4) for v in (x1, y1, x2, y2)]
                 if event.snapshot_path and self._storage_queue is not None:
                     self._storage_queue.enqueue(
                         event.snapshot_path,
