@@ -22,7 +22,7 @@ import Results from "./pages/Results";
 export default function App() {
   const [theme, toggleTheme] = useTheme();
   const { user, setUser, authChecked, quickEnabled } = useAuth();
-  const [page, setPage] = useState<Page>(pageFromHash);
+  const [page, setPage] = useState<Page | null>(pageFromHash);
   const [viewer, setViewer] = useState<MediaItem | null>(null);
   const recent = useRecentEvents(user);
   const verdicts = useEventVerdicts();
@@ -38,6 +38,7 @@ export default function App() {
     session.reset();
     await logout();
     setUser(null);
+    window.location.hash = "#/"; // the next sign-in starts on the home page
   }
 
   if (!authChecked) {
@@ -49,7 +50,8 @@ export default function App() {
   }
 
   const isOwner = user.role === "owner";
-  const view: Page = isOwner || page === "analysis" || page === "results" ? page : "live"; // showcase saves no live logs (so no dashboard either), but can use Analysis/Results
+  const home: Page = isOwner ? "dashboard" : "live";
+  const view: Page = page && (isOwner || page === "analysis" || page === "results") ? page : home; // showcase saves no live logs (so no dashboard either), but can use Analysis/Results
 
   return (
     <>

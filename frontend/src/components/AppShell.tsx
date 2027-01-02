@@ -174,7 +174,7 @@ export function AppShell({
               <path d="M4 7h16M4 12h16M4 17h16" />
             </svg>
           </button>
-          <a className="header-logo" href="#/live">
+          <a className="header-logo" href="#/">
             <span className="brand-mark" aria-hidden="true" />
             <span className="header-title">LiveComputerVision</span>
           </a>
