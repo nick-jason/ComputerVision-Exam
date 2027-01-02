@@ -104,7 +104,7 @@ slider and click **Detect seats**. Every person and every visible empty chair
 gets a box, numbered `Seat 1` from the front row to the back, left to right.
 Set **Front row is at the** bottom or top of the picture to match the camera.
 Check the boxes, fix them (draw a missing one, delete wrong ones, rename), then
-click **Seats are correct, analyze video**. Chairs hidden behind desks are often
+click **Analyze with N seats**. Chairs hidden behind desks are often
 missed, and a detector model trained only on phones/earbuds/watches cannot
 find seats; draw them by hand then.
 
@@ -269,7 +269,7 @@ session can run at a time, because both share one GPU pipeline.
     you type `DELETE` to confirm.
   - Both remove the database rows, the cloud copies and the local
     snapshot and clip files, and **cannot be undone**.
-- **Analysis / Results** (both accounts): upload a recording (MP4/WebM/MOV;
+- **Analysis / Results** (both accounts): upload a recording (MP4/WebM/MOV/MKV/AVI;
   limits under `web:` in `config.yaml`). It is processed by the same pipeline
   in a background job; the temporary upload is deleted after processing, except for the owner: it is
   kept in `events/owner/feedback/sources/` until you delete the analysis. The

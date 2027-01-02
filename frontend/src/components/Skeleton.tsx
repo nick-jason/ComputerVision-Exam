@@ -137,8 +137,19 @@ function JobRows({ manage = false }: { manage?: boolean }) {
 
 export function JobListSkeleton() {
   return (
-    <Loading label="Loading your analysis jobs…">
-      <JobRows />
+    <Loading label="Loading your uploads…">
+      <ul className="job-list is-loading">
+        {rows(4).map((i) => (
+          <li key={i} className="job-row">
+            <Bone w={40} h={40} r={10} />
+            <span className="bone-stack">
+              <Bone w={vary(i, [180, 130, 220])} h={14} />
+              <Bone w={vary(i, [110, 140])} h={10} />
+            </span>
+            <Bone w={vary(i, [52, 84])} h={24} r={999} />
+          </li>
+        ))}
+      </ul>
     </Loading>
   );
 }

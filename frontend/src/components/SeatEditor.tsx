@@ -88,35 +88,10 @@ export function SeatOverlay({ seats, onChange }: { seats: Seat[]; onChange: (sea
   );
 }
 
-export function SeatPanel({
-  seats,
-  onChange,
-  onDone,
-  doneLabel = "Done",
-}: {
-  seats: Seat[];
-  onChange: (seats: Seat[]) => void;
-  onDone: () => void;
-  doneLabel?: string;
-}) {
-  const valid = seatsValid(seats);
+/** Editable seat names, one row per box. */
+export function SeatList({ seats, onChange }: { seats: Seat[]; onChange: (seats: Seat[]) => void }) {
   return (
-    <section className="seat-panel">
-      <div className="events-head">
-        <h3>Edit seats</h3>
-        <span className="events-actions">
-          <button type="button" className="secondary-btn tone tone-amber" disabled={seats.length === 0} onClick={() => onChange([])}>
-            Delete all
-          </button>
-          <button type="button" className="tone tone-green" disabled={!valid} onClick={onDone}>
-            {doneLabel}
-          </button>
-        </span>
-      </div>
-      <p className="muted small">
-        Drag on the video to draw one box per seat, then name it (a student name is fine). Drag a corner dot to fit a tilted seat. A person who sits in a box for
-        ≥ 1.5 s is labeled with that seat.
-      </p>
+    <>
       {seats.length === 0 ? (
         <p className="muted">No seats yet.</p>
       ) : (
@@ -137,7 +112,39 @@ export function SeatPanel({
           ))}
         </ul>
       )}
-      {!valid && <p className="error">Seat names are required and must be unique.</p>}
+      {!seatsValid(seats) && <p className="error">Seat names are required and must be unique.</p>}
+    </>
+  );
+}
+
+export function SeatPanel({
+  seats,
+  onChange,
+  onDone,
+}: {
+  seats: Seat[];
+  onChange: (seats: Seat[]) => void;
+  onDone: () => void;
+}) {
+  const valid = seatsValid(seats);
+  return (
+    <section className="seat-panel">
+      <div className="events-head">
+        <h3>Edit seats</h3>
+        <span className="events-actions">
+          <button type="button" className="secondary-btn tone tone-amber" disabled={seats.length === 0} onClick={() => onChange([])}>
+            Delete all
+          </button>
+          <button type="button" className="tone tone-green" disabled={!valid} onClick={onDone}>
+            Done
+          </button>
+        </span>
+      </div>
+      <p className="muted small">
+        Drag on the video to draw one box per seat, then name it (a student name is fine). Drag a corner dot to fit a tilted seat. A person who sits in a box for
+        ≥ 1.5 s is labeled with that seat.
+      </p>
+      <SeatList seats={seats} onChange={onChange} />
     </section>
   );
 }
