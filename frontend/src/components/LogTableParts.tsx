@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from "react";
 import { formatLogTime } from "../lib/format";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 import { StateView } from "./StateView";
 
 interface Selection {
@@ -61,6 +61,21 @@ export function LogTime({ timestamp }: { timestamp: string }) {
       <span className="log-time-clock">{time}</span>
       <span className="log-time-date">{date}</span>
     </time>
+  );
+}
+
+/** Icon button in a row's Actions column. Delete is solid dark and turns red on hover. */
+export function RowAction({ icon, tooltip, label, danger, onClick }: { icon: IconName; tooltip: string; label: string; danger?: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className={`event-icon-btn tone ${danger ? "row-delete" : "tone-violet"}`}
+      data-tooltip={tooltip}
+      aria-label={label}
+      onClick={onClick}
+    >
+      <Icon name={icon} size={16} />
+    </button>
   );
 }
 

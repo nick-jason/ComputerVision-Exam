@@ -9,7 +9,7 @@ export function BehaviorChart({ rows, events }: { rows: { behavior: string; coun
   const ticks = axisTicks((max / events) * 100);
   const top = ticks[ticks.length - 1];
   return (
-    <div className="hbar-chart" style={{ "--hbar-steps": ticks.length - 1 } as CSSProperties}>
+    <div className="hbar-chart" style={{ "--hbar-steps": ticks.length - 1, "--hbar-rows": rows.length } as CSSProperties}>
       <ul>
         {rows.map(({ behavior, count }) => (
           <li key={behavior} data-tooltip={`${behaviorLabel(behavior)}: ${count} of ${events} ${events === 1 ? "event" : "events"}`}>

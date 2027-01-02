@@ -1,9 +1,8 @@
 import type { Dispatch, SetStateAction } from "react";
 import { StatusBadge, active } from "./JobStatus";
 import { Icon, type IconName } from "./Icon";
-import { SelectBox } from "./LogTableParts";
+import { LogTime, RowAction, SelectAllBox, SelectBox } from "./LogTableParts";
 import { behaviorLabel } from "../lib/behaviors";
-import { formatEventTime } from "../lib/format";
 import type { AnalysisJob } from "../types";
 
 const SHOWN_BEHAVIORS = 3;
@@ -35,7 +34,7 @@ function Outcome({ job }: { job: AnalysisJob }) {
   }
   if (job.status === "queued") return <span className="job-note">Waiting for its turn</span>;
   if (job.status === "failed") return <span className="job-note is-error">{job.error || "Analysis failed"}</span>;
-  if (job.status !== "done" || !job.summary) return null;
+  if (job.status !== "done" || !job.summary) return <span className="muted">—</span>;
 
   const found = Object.entries(job.summary.by_behavior).sort((a, b) => b[1].count - a[1].count);
   if (found.length === 0) return <span className="job-note">No behaviors detected</span>;
@@ -59,7 +58,7 @@ export function JobList({
 }: {
   jobs: AnalysisJob[];
   onCancel: (job: AnalysisJob) => void;
-  /** Adds a select box and a delete button to each row. */
+  /** Adds select boxes and a delete button to each row. */
   manage?: {
     selected: Set<string>;
     onSelect: Dispatch<SetStateAction<Set<string>>>;
@@ -67,60 +66,75 @@ export function JobList({
   };
 }) {
   return (
-    <ul className={manage ? "job-list is-manage" : "job-list"}>
-      {jobs.map((job) => (
-        <li
-          key={job.id}
-          className={`job-row analysis-job-item${manage?.selected.has(job.id) ? " is-selected" : ""}`}
-        >
-          {manage && (
-            <span className="job-select">
-              <SelectBox
-                id={active(job) ? undefined : job.id}
-                label={`Select ${job.filename}`}
-                selected={manage.selected}
-                onSelect={manage.onSelect}
-              />
-            </span>
-          )}
-          <span className={`job-icon is-${job.status}`} aria-hidden="true">
-            <Icon name={jobIcon(job)} size={20} />
-          </span>
-          <span className="job-main">
-            <a className="job-row-link" href={`#/results/${job.id}`}>
-              {job.filename}
-            </a>
-            {job.created_at && <span className="job-note">{formatEventTime(job.created_at)}</span>}
-          </span>
-          <Outcome job={job} />
-          <span className="event-links">
-            <StatusBadge status={job.status} />
-            {active(job) ? (
-              <button type="button" className="link-btn tone tone-amber" onClick={() => onCancel(job)}>
-                <Icon name="ban" size={16} />
-                Cancel
-              </button>
-            ) : (
-              <>
-                {manage && (
-                  <button
-                    type="button"
-                    className="icon-btn danger"
-                    data-tooltip="Delete result"
-                    aria-label={`Delete ${job.filename}`}
-                    onClick={() => manage.onDelete(job)}
-                  >
-                    <Icon name="trash" size={16} />
-                  </button>
-                )}
-                <span className="job-chevron" aria-hidden="true">
-                  <Icon name="chevronRight" size={18} />
-                </span>
-              </>
+    <div className="log-table-wrap jobs-wrap">
+      <table className="log-table jobs-table">
+        <thead>
+          <tr>
+            {manage && (
+              <th className="log-select">
+                <SelectAllBox
+                  ids={jobs.filter((job) => !active(job)).map((job) => job.id)}
+                  label="Select all finished results on this page"
+                  selected={manage.selected}
+                  onSelect={manage.onSelect}
+                />
+              </th>
             )}
-          </span>
-        </li>
-      ))}
-    </ul>
+            <th className="job-video">Video</th>
+            <th className="job-uploaded">Uploaded</th>
+            <th className="job-result">Result</th>
+            <th className="job-status">Status</th>
+            <th className="log-actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {jobs.map((job) => (
+            <tr key={job.id} className={manage?.selected.has(job.id) ? "is-selected" : undefined}>
+              {manage && (
+                <td className="log-select">
+                  <SelectBox
+                    id={active(job) ? undefined : job.id}
+                    label={`Select ${job.filename}`}
+                    selected={manage.selected}
+                    onSelect={manage.onSelect}
+                  />
+                </td>
+              )}
+              <td className="job-video">
+                <div className="job-file">
+                  <span className={`job-icon is-${job.status}`} aria-hidden="true">
+                    <Icon name={jobIcon(job)} size={20} />
+                  </span>
+                  <a className="job-row-link" href={`#/results/${job.id}`} title={job.filename}>
+                    <span className="job-name">{job.filename}</span>
+                  </a>
+                </div>
+              </td>
+              <td className="job-uploaded log-time">{job.created_at ? <LogTime timestamp={job.created_at} /> : "—"}</td>
+              <td className="job-result">
+                <Outcome job={job} />
+              </td>
+              <td className="job-status">
+                <StatusBadge status={job.status} />
+              </td>
+              <td className="log-actions">
+                <div className="row-actions">
+                  {active(job) ? (
+                    <RowAction icon="ban" danger tooltip="Cancel analysis" label={`Cancel analysis of ${job.filename}`} onClick={() => onCancel(job)} />
+                  ) : (
+                    <>
+                      <RowAction icon="eye" tooltip="View result" label={`View result of ${job.filename}`} onClick={() => (window.location.hash = `#/results/${job.id}`)} />
+                      {manage && (
+                        <RowAction icon="trash" danger tooltip="Delete result" label={`Delete ${job.filename}`} onClick={() => manage.onDelete(job)} />
+                      )}
+                    </>
+                  )}
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

@@ -535,7 +535,8 @@ h2 { font-size: var(--fs-2); }
   padding: calc(var(--header-h) + 26px) 28px 44px;
   transition: margin-left 0.3s var(--slide);
 }
-.content-inner { max-width: 1280px; margin: 0 auto; animation: rise 0.3s var(--ease) both; }
+/* No fixed maximum: pages fill the window at any browser zoom. */
+.content-inner { animation: rise 0.3s var(--ease) both; }
 
 .sidebar-backdrop { display: none; }
 
@@ -617,7 +618,8 @@ h2 { font-size: var(--fs-2); }
 /* ---------- Live layout ---------- */
 .layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  /* The video grows until it fills the window height; the events panel takes the rest. */
+  grid-template-columns: minmax(0, max(560px, calc((100dvh - var(--header-h) - 70px) * var(--stage-ratio, 1.3333)))) minmax(360px, 1fr);
   gap: 20px;
   align-items: start;
 }
@@ -1046,7 +1048,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .stage {
   position: relative;
   width: 100%;
-  aspect-ratio: 4 / 3;
+  aspect-ratio: var(--stage-ratio, 1.3333);
   background: var(--stage-bg);
   overflow: hidden;
 }
@@ -1351,8 +1353,6 @@ button.logs-tab:focus-visible { outline-offset: -2px; border-radius: 8px; }
 .events-list li + li { border-top: 1px solid var(--border); }
 .events-list li:hover { background: var(--surface-2); }
 .events-list li strong { color: var(--text); }
-.event-links { display: flex; align-items: center; gap: 12px; font-size: var(--fs-3); }
-.event-links a { color: var(--accent); }
 
 /* ---------- Sidebar "Recent events" — roster style (sokourse live proctoring) ----------
    Hint header "(N) • X new", tinted rounded rows, pulsing chip for fresh events,
@@ -1369,13 +1369,12 @@ button.logs-tab:focus-visible { outline-offset: -2px; border-radius: 8px; }
 .roster-head > .link-btn { font-size: var(--fs-3-sm); }
 .roster-empty { margin: 6px 0; color: var(--muted); font-size: var(--fs-3); }
 
-.roster-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.roster-item {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto; /* info | actions */
-  align-items: center;
+.roster-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 6px; }
+.roster-item { /* what happened, then the buttons below it */
+  display: flex;
+  flex-direction: column;
   gap: 10px;
-  padding: 10px 10px 10px 12px;
+  padding: 12px;
   border-radius: 10px;
   background: var(--surface-2);
   font-variant-numeric: tabular-nums;
@@ -1417,7 +1416,6 @@ button.logs-tab:focus-visible { outline-offset: -2px; border-radius: 8px; }
 
 .roster-status-line {
   display: flex;
-  flex-wrap: wrap; /* who on one line, duration and time below: the buttons leave little room */
   align-items: center;
   gap: 0 0.35rem;
   margin-top: 0.2rem;
@@ -1440,7 +1438,7 @@ button.logs-tab:focus-visible { outline-offset: -2px; border-radius: 8px; }
 }
 .roster-status-line .status-text { font-weight: 600; color: var(--text-2); }
 .roster-status-line.is-new .status-text { color: var(--ok); }
-.roster-status-line .status-meta { flex: 0 0 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.roster-status-line .status-meta { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
 @keyframes onlinePulse {
   0%, 100% { box-shadow: 0 0 4px #2ce69b; }
   50% { box-shadow: 0 0 14px #2ce69b, 0 0 4px #2ce69b; }
@@ -1463,7 +1461,8 @@ button.logs-tab:focus-visible { outline-offset: -2px; border-radius: 8px; }
 :root[data-theme="dark"] .roster-item { background: rgba(255, 255, 255, 0.03); }
 :root[data-theme="dark"] .roster-item.is-new { background: rgba(44, 230, 155, 0.07); }
 
-.event-actions { flex: none; display: flex; align-items: center; gap: 6px; }
+.event-actions, .event-media { display: flex; align-items: center; gap: 6px; }
+.event-media { margin-left: auto; }
 /* Square, soft-tinted icon buttons; override the global button min-height/gradient */
 button.event-icon-btn {
   width: 34px;
@@ -1497,6 +1496,7 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
 /* ---------- Event log page ---------- */
 
 .log-table-wrap {
+  container-type: inline-size;
   --log-head-h: 46px;
   --sb-thumb: color-mix(in srgb, var(--muted) 45%, transparent);
   --sb-thumb-hover: color-mix(in srgb, var(--muted) 75%, transparent);
@@ -1505,7 +1505,10 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
   overscroll-behavior: contain;
   border: 1px solid var(--border);
   border-radius: var(--r);
-  background: var(--surface);
+  /* The header strip is painted here too, so it also covers the corner above the scrollbar. */
+  background:
+    linear-gradient(var(--surface-2) var(--log-head-h), var(--border) 0) top / 100% calc(var(--log-head-h) + 1px) no-repeat,
+    var(--surface);
 }
 /* Slim, theme-aware scrollbar (Chrome/Edge/Safari): no arrow buttons, a pill
    thumb inset from the edge, and a track that starts below the sticky header. */
@@ -1531,22 +1534,29 @@ button.event-icon-btn:hover .icon { transform: scale(1.08); }
 .log-table { width: 100%; border-collapse: collapse; font-size: var(--fs-3); font-variant-numeric: tabular-nums; }
 .log-table th, .log-table td { text-align: left; padding: 10px 18px; white-space: nowrap; vertical-align: middle; }
 .log-table { table-layout: fixed; min-width: 560px; }
-/* Live events: Person and Behavior share whatever the fixed columns leave. */
-.events-table { min-width: 860px; }
-.log-table.events-table th, .log-table.events-table td { padding-left: 8px; padding-right: 8px; }
-.events-table th:nth-child(1) { width: 36px; }  /* select */
-.events-table th:nth-child(2) { width: 100px; } /* time */
-.events-table th:nth-child(3) { width: 21%; }   /* person */
-.events-table th:nth-child(5) { width: 136px; } /* confidence, fits "100%" */
-.events-table th:nth-child(6) { width: 150px; } /* thumbnail + clip */
-.events-table th:nth-child(7) { width: 98px; }  /* correct? */
-.events-table th:nth-child(8) { width: 52px; }  /* delete */
-.events-table .thumb-btn img { height: 48px; max-width: 86px; object-fit: cover; }
-.person-cell { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.person-photo, button.person-photo:hover:not(:disabled) { position: relative; flex: none; width: 48px; height: 48px; min-height: 0; padding: 0; overflow: hidden; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface-2); box-shadow: none; transform: none; }
-button.person-photo:hover:not(:disabled) { border-color: var(--accent); }
-.person-photo img { position: absolute; max-width: none; }
-.person-photo.is-empty { display: grid; place-items: center; border-style: dashed; color: var(--muted); }
+/* Live events: Behavior and Person share whatever the fixed columns leave. */
+.events-table { min-width: 840px; }
+.log-table.events-table th, .log-table.events-table td { padding-left: 10px; padding-right: 10px; }
+.events-table th:nth-child(1) { width: 40px; }  /* select */
+.events-table th:nth-child(3) { width: 15%; }   /* person */
+.events-table th:nth-child(4) { width: 112px; } /* detected */
+.events-table th:nth-child(5) { width: 134px; } /* confidence, fits "100%" */
+.events-table th:nth-child(6) { width: 212px; } /* review */
+.events-table th:nth-child(7) { width: 100px; } /* actions */
+/* Evidence next to what it shows: fixed-size thumbnail, then the behaviors. */
+.event-what { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.event-what-text { min-width: 0; white-space: normal; }
+.event-what .thumb-btn { flex: none; border-radius: 8px; }
+.event-what .thumb-btn img, .thumb-empty { width: 80px; height: 48px; border-radius: 8px; object-fit: cover; }
+.event-what .thumb-btn:hover img { transform: none; }
+.thumb-empty { display: grid; place-items: center; flex: none; border: 1px dashed var(--border-strong); color: var(--muted); }
+/* Row buttons: same size everywhere, lined up on the right edge. */
+.log-table th.log-actions { text-align: right; }
+.log-table td.log-actions, .log-table td.log-review { overflow: visible; }
+.row-actions { display: flex; justify-content: flex-end; gap: 6px; }
+/* Delete: solid and dark, so it reads as active but never as the red "Wrong"; red only on hover. */
+button.event-icon-btn.row-delete.tone:not(:disabled) { border-color: var(--tone); background-color: var(--tone); color: var(--on-tone); }
+button.event-icon-btn.row-delete.tone:not(:disabled):hover { border-color: var(--danger); background-color: var(--danger); color: #fff; }
 .person-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .person-text > * { overflow: hidden; text-overflow: ellipsis; }
 .person-text strong { font-size: var(--fs-2-sm); font-weight: 600; }
@@ -1554,19 +1564,15 @@ button.person-photo:hover:not(:disabled) { border-color: var(--accent); }
 .behavior-list { display: flex; flex-wrap: wrap; gap: 6px; }
 .behavior-time { margin-left: 6px; font-weight: 500; opacity: 0.75; }
 .behavior-reason { margin-top: 5px; color: var(--muted); font-size: var(--fs-3-sm); }
-.log-table.events-table td.event-links > * + * { margin-left: 8px; }
-.log-table td.log-wrap { white-space: normal; }
-/* Analyzed videos: File and Behaviors share whatever the fixed columns leave. */
+/* Analyzed videos: Video and Behaviors share whatever the fixed columns leave. */
 .videos-table { min-width: 860px; }
 .videos-table th, .videos-table td { padding-left: 14px; padding-right: 14px; }
 .videos-table th:nth-child(1) { width: 44px; }
-.videos-table th:nth-child(2) { width: 130px; }
+.videos-table th:nth-child(3) { width: 130px; }
 .videos-table th:nth-child(5) { width: 90px; }
-.videos-table th:nth-child(6) { width: 110px; }
-.videos-table th:nth-child(7) { width: 74px; }
+.videos-table th:nth-child(6) { width: 112px; }
 .videos-table .video-file { font-weight: 600; }
 .video-behaviors { display: flex; flex-wrap: wrap; gap: 6px; }
-.log-table td.event-links { overflow: visible; text-overflow: clip; }
 .log-table th.log-select, .log-table td.log-select { padding-right: 0; text-overflow: clip; }
 .log-table .log-select input { display: block; margin: 0; cursor: pointer; }
 .log-table .log-select input:disabled { cursor: not-allowed; opacity: 0.4; }
@@ -1826,10 +1832,10 @@ button.person-photo:hover:not(:disabled) { border-color: var(--accent); }
 .setup-file { display: flex; align-items: center; gap: 12px; }
 .setup-change { position: relative; cursor: pointer; }
 .setup-change:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-.setup-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; margin-top: 14px; align-items: start; }
+.setup-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(340px, 24vw, 560px); gap: 18px; margin-top: 14px; align-items: start; }
 .setup-stage { min-width: 0; }
 /* The boxes are placed in % of this element, so it must be exactly the size of the video. */
-.setup-stage .seat-preview { max-width: calc(min(58dvh, 620px) * var(--ratio)); margin: 0 auto; border-radius: var(--r); overflow: hidden; }
+.setup-stage .seat-preview { max-width: calc(58dvh * var(--ratio)); margin: 0 auto; border-radius: var(--r); overflow: hidden; }
 .setup-stage .frame-picker { margin-top: 12px; font-size: var(--fs-3); color: var(--text-2); }
 .setup-stage .frame-picker input[type="range"] { max-width: none; min-width: 0; padding: 0; accent-color: var(--accent); }
 .frame-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1851,43 +1857,19 @@ button.person-photo:hover:not(:disabled) { border-color: var(--accent); }
 }
 
 /* Recent uploads */
-.jobs-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 28px 0 6px; }
+.jobs-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 28px 0 12px; }
 .jobs-head h3 { margin: 0; font-size: var(--fs-2); font-weight: 600; }
 .jobs-head .link-btn { font-size: var(--fs-3); }
-.job-list { list-style: none; margin: 0; padding: 0; }
-.job-row {
-  display: grid;
-  grid-template-columns: 40px minmax(0, 1fr) minmax(0, 1.1fr) 190px;
-  align-items: center;
-  gap: 6px 14px;
-  min-height: 64px;
-  margin: 0 -10px;
-  padding: 10px;
-  border-radius: var(--r-sm);
-  transition: background var(--dur) var(--ease);
-}
-.job-row + .job-row { border-top: 1px solid var(--border); }
-.job-row:hover { background: var(--surface-2); }
-.job-row > :last-child { grid-column: 4; justify-self: end; }
 .job-icon { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 10px; background: var(--surface-2); color: var(--text-2); }
-.job-row:hover .job-icon { background: var(--surface-3); }
-.job-icon.is-failed, .job-row:hover .job-icon.is-failed { background: var(--danger-soft); color: var(--danger-text); }
+.job-icon.is-failed { background: var(--danger-soft); color: var(--danger-text); }
 .job-main { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.job-main .job-row-link { font-weight: 600; text-decoration: none; }
 .job-note { color: var(--muted); font-size: var(--fs-3); line-height: 1.45; }
-.job-row:hover .job-note { color: var(--text-2); }
-.job-note.is-error, .job-row:hover .job-note.is-error { color: var(--danger-text); overflow-wrap: anywhere; }
+.job-note.is-error { color: var(--danger-text); overflow-wrap: anywhere; }
 .job-found { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .job-progress { display: flex; align-items: center; gap: 10px; max-width: 320px; font-size: var(--fs-3); font-weight: 600; font-variant-numeric: tabular-nums; }
 .job-progress .progress { flex: 1; height: 8px; margin: 0; }
 .job-progress .progress-fill { display: block; }
-.job-chevron { display: grid; color: var(--muted); }
 @media (max-width: 760px) {
-  .job-row { grid-template-columns: 40px minmax(0, 1fr) auto; }
-  .job-row > :last-child { grid-column: 3; grid-row: 1; }
-  .job-row > .job-progress, .job-row > .job-found, .job-row > .job-note { grid-column: 2 / -1; }
-  .job-row .event-links { flex-direction: column; align-items: flex-end; gap: 6px; }
-  .job-chevron { display: none; }
 }
 
 .upload-btn { position: relative; min-height: 44px; padding: 11px 22px; font-size: var(--fs-control); }
@@ -1904,25 +1886,13 @@ button.person-photo:hover:not(:disabled) { border-color: var(--accent); }
 
 /* ---------- Analysis Results: list ---------- */
 .results-head { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
-.results-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 14px 0 6px; }
+.results-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 14px 0 12px; }
 .results-all { display: flex; align-items: center; gap: 14px; margin-right: auto; color: var(--text-2); font-size: var(--fs-3); font-weight: 600; cursor: pointer; }
 .results-search { position: relative; display: flex; flex: 0 1 260px; }
 .results-search .icon { position: absolute; left: 12px; top: 50%; translate: 0 -50%; color: var(--muted); pointer-events: none; }
-.results-search input { width: 100%; min-width: 0; padding-left: 36px; }
-.job-list.is-manage .job-row { grid-template-columns: 17px 40px minmax(0, 1fr) minmax(0, 1.1fr) 190px; }
-.job-list.is-manage .job-row > :last-child { grid-column: 5; }
-.job-select { position: relative; z-index: 1; display: grid; }
-.job-select input { margin: 0; cursor: pointer; }
-.job-select input:disabled { cursor: not-allowed; opacity: 0.4; }
-.job-select::before { content: ""; position: absolute; inset: -14px -10px; } /* a near miss must not open the row */
-.job-select input { position: relative; }
-.job-row.is-selected, .job-row.is-selected:hover { background: var(--accent-soft); }
-.job-row.is-selected .job-note { color: var(--text-2); }
+.results-search input { width: 100%; min-width: 0; padding-left: 36px; } /* a near miss must not open the row */
 @media (max-width: 760px) {
   .results-search { flex: 1 1 100%; order: 3; }
-  .job-list.is-manage .job-row { grid-template-columns: 17px 40px minmax(0, 1fr) auto; }
-  .job-list.is-manage .job-row > :last-child { grid-column: 4; }
-  .job-list.is-manage .job-row > .job-progress, .job-list.is-manage .job-row > .job-found, .job-list.is-manage .job-row > .job-note { grid-column: 3 / -1; }
 }
 
 /* ---------- Analysis Results: one result ---------- */
@@ -1930,9 +1900,9 @@ button.person-photo:hover:not(:disabled) { border-color: var(--accent); }
 .result-head > .link-btn { font-size: var(--fs-3); }
 .result-title { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; width: 100%; }
 .result-title h2 { margin: 0; font-size: var(--fs-1); overflow-wrap: anywhere; }
-.result-grid { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 18px; align-items: start; }
+.result-grid { display: grid; grid-template-columns: minmax(0, 1fr) clamp(400px, 28vw, 720px); gap: 18px; align-items: start; }
 .result-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.result-video { display: block; width: 100%; max-width: calc(min(64dvh, 680px) * var(--ratio)); margin: 0 auto; aspect-ratio: var(--ratio); border-radius: var(--r); background: var(--stage-bg); }
+.result-video { display: block; width: 100%; max-width: calc(64dvh * var(--ratio)); margin: 0 auto; aspect-ratio: var(--ratio); border-radius: var(--r); background: var(--stage-bg); }
 .result-video-bone { width: 100%; aspect-ratio: 16 / 9; border-radius: var(--r); }
 .report-card, .result-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--bg); }
 .report-card h3 { margin: 0; font-size: var(--fs-2); font-weight: 600; }
@@ -1964,13 +1934,42 @@ button.result-seek:hover:not(:disabled) { border-color: var(--accent); backgroun
   .result-events { max-height: none; }
 }
 
-/* Whole Analysis job row links to its result (stretch link); Cancel stays clickable above it. */
-.analysis-job-item { position: relative; cursor: pointer; }
+/* Uploads table (Video Analysis, Analysis Results). The page scrolls, not the table. */
+.jobs-wrap { max-height: none; }
+.log-table.jobs-table th, .log-table.jobs-table td { padding-left: 14px; padding-right: 14px; }
+.jobs-table th.log-select { width: 44px; }
+.jobs-table th.job-uploaded { width: 126px; }
+.jobs-table th.job-result { width: 30%; }
+.jobs-table th.job-status { width: 122px; }
+.jobs-table th.log-actions { width: 112px; }
+.jobs-table td.job-video, .jobs-table td.job-result { white-space: normal; }
+.job-file { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.job-file .job-row-link { min-width: 0; font-weight: 600; text-decoration: none; }
+.job-file .job-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.jobs-table tbody tr:hover .job-icon:not(.is-failed) { background: var(--surface-3); }
+/* The whole row opens the result; the checkbox cell and the buttons sit above that link. */
+.jobs-table tbody tr { position: relative; }
+.jobs-table:not(.is-loading *) tbody tr { cursor: pointer; }
+.jobs-table td.log-select, .jobs-table .row-actions { position: relative; z-index: 1; }
+/* Narrow: each row becomes a small card, so nothing needs sideways scrolling. */
+@container (max-width: 700px) {
+  .log-table.jobs-table { display: block; min-width: 0; }
+  .jobs-table thead, .jobs-table tbody { display: block; }
+  .jobs-table thead tr { display: flex; align-items: center; background: var(--surface-2); }
+  .jobs-table thead th { display: flex; align-items: center; }
+  .jobs-table thead th:not(.log-select):not(.job-video) { display: none; }
+  .jobs-table tbody tr { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px 12px; padding: 12px 14px; }
+  .log-table.jobs-table tbody td { padding: 0; }
+  .jobs-table td.log-select { grid-area: 1 / 1; }
+  .jobs-table td.job-video { grid-area: 1 / 2; }
+  .jobs-table td.log-actions { grid-area: 1 / 3; }
+  .jobs-table td.job-result { grid-area: 2 / 2 / auto / -1; }
+  .jobs-table td.job-uploaded { grid-area: 3 / 2; }
+  .jobs-table td.job-status { grid-area: 3 / 3; justify-self: end; }
+}
 .job-row-link { color: inherit; }
 .job-row-link:hover { color: inherit; text-decoration: none; }
 .job-row-link::after { content: ""; position: absolute; inset: 0; }
-.analysis-job-item .event-links { position: relative; z-index: 1; }
-.analysis-job-item .status-badge { pointer-events: none; }
 
 .status-badge {
   display: inline-flex;
@@ -1989,20 +1988,37 @@ button.result-seek:hover:not(:disabled) { border-color: var(--accent); backgroun
 .status-processing, .status-queued { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
 .status-cancelled { background: var(--surface-3); border-color: transparent; color: var(--text-2); }
 
-/* Correct / wrong: one pill with two halves; the chosen half is filled. */
-.verdict-cell { display: inline-flex; vertical-align: middle; overflow: hidden; border: 1.5px solid var(--border-strong); border-radius: 999px; background: var(--surface); }
-button.verdict-btn,
-button.verdict-btn:hover:not(:disabled),
-button.verdict-btn:active:not(:disabled) { width: 34px; min-height: 31px; padding: 0; border: 0; border-radius: 0; background: none; color: var(--text-2); box-shadow: none; transform: none; }
-button.verdict-btn + button.verdict-btn { border-left: 1px solid var(--border); }
-button.verdict-btn.correct:hover:not(:disabled) { background: var(--ok-soft); color: var(--ok); }
-button.verdict-btn.wrong:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger-text); }
-button.verdict-btn.correct[aria-pressed="true"],
-button.verdict-btn.correct[aria-pressed="true"]:hover:not(:disabled) { background: var(--ok); color: var(--surface); }
-button.verdict-btn.wrong[aria-pressed="true"],
-button.verdict-btn.wrong[aria-pressed="true"]:hover:not(:disabled) { background: var(--danger); color: #fff; }
-button.verdict-btn:focus-visible { outline-offset: -3px; box-shadow: none; }
-button.verdict-btn[aria-pressed="true"]:focus-visible { outline-color: currentColor; }
+/* Correct / wrong: green and red, so they never look like the neutral snapshot and clip buttons. */
+.tone.tone-ok { --tone: var(--ok); --tone-text: var(--ok); --tone-rgb: 18, 106, 51; }
+.tone.tone-bad { --tone: var(--danger-text); --tone-text: var(--danger-text); --tone-rgb: 185, 28, 28; }
+:root[data-theme="dark"] .tone.tone-ok { --tone: var(--ok); --tone-rgb: 74, 222, 128; }
+:root[data-theme="dark"] .tone.tone-bad { --tone: var(--danger-text); --tone-rgb: 252, 165, 165; }
+.verdict-cell { display: inline-flex; gap: 6px; vertical-align: middle; }
+button.verdict-btn { border-color: rgba(var(--tone-rgb), 0.45); }
+button.verdict-btn.tone:not(:disabled) { background-color: var(--surface); } /* opaque, so the text stays readable on any row */
+button.verdict-btn.tone:not(:disabled):hover { background-color: color-mix(in srgb, var(--tone) 12%, var(--surface)); }
+button.verdict-btn.has-text { width: auto; padding: 0 12px 0 10px; gap: 6px; font-size: var(--fs-3); }
+/* Once one is chosen it is filled, and the other steps back. */
+button.verdict-btn.tone[aria-pressed="true"]:not(:disabled) { border-color: var(--tone); background-color: var(--tone); color: var(--surface); }
+.verdict-cell:has([aria-pressed="true"]) button.verdict-btn.tone[aria-pressed="false"]:not(:hover) { border-color: var(--border-strong); background-color: transparent; color: var(--text-2); }
+/* Narrow event table: ✓/✗ without the words (tooltips still name them), so Actions stays in view. */
+@container (max-width: 1020px) {
+  .log-table.events-table th:nth-child(6) { width: 98px; }
+  .log-review button.verdict-btn.has-text { width: 34px; padding: 0; }
+  .log-review .verdict-text { display: none; }
+  .log-review .bone { width: 34px !important; }
+}
+/* Wide tables: spread the extra width over all columns instead of leaving one big gap. */
+@container (min-width: 1400px) {
+  .log-table.events-table th:nth-child(3) { width: 17%; }
+  .log-table.events-table th:nth-child(4) { width: 14%; }
+  .log-table.events-table th:nth-child(5) { width: 14%; }
+  .log-table.events-table th:nth-child(6) { width: max(212px, 15%); }
+  .log-table.videos-table th:nth-child(3) { width: 16%; }
+  .log-table.videos-table th:nth-child(5) { width: 12%; }
+  .log-table.jobs-table th.job-uploaded, .log-table.jobs-table th.job-status { width: 14%; }
+}
+
 .missed-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-top: 12px; font-size: var(--fs-3); }
 .missed-form input[type="number"] { width: 90px; }
 
@@ -2148,17 +2164,13 @@ button.verdict-btn[aria-pressed="true"]:focus-visible { outline-color: currentCo
   line-height: 1.2;
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease), border-color var(--dur) var(--ease), transform 0.2s var(--spring);
 }
-.event-links .link-btn:hover:not(:disabled),
 .events-head > .link-btn:hover {
   background: rgba(var(--accent-rgb), 0.34);
   border-color: var(--accent);
   color: var(--accent);
   transform: translateY(-1px);
 }
-.event-links .link-btn.delete-btn { border-color: rgba(220, 38, 38, 0.5); background: var(--danger-soft); color: var(--danger-text); }
-.event-links .link-btn.delete-btn:hover:not(:disabled) { background: var(--danger-tint); border-color: var(--danger-text); color: var(--danger-text); }
 /* Stretch-link rows keep their pill above the overlay */
-.analysis-job-item .event-links .link-btn { position: relative; z-index: 1; }
 
 /* Toggle chips: clearer off state */
 .toggle-chip { background: var(--surface); border: 1.5px solid var(--border-strong); color: var(--text); }
@@ -2214,13 +2226,11 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
   font-size: var(--fs-3);
   line-height: 1.2;
 }
-.event-links .link-btn.tone:not(:disabled),
 .link-btn.pill.tone {
   background: rgba(var(--tone-rgb), 0.1);
   border-color: rgba(var(--tone-rgb), 0.5);
   color: var(--tone-text);
 }
-.event-links .link-btn.tone:not(:disabled):hover,
 .link-btn.pill.tone:hover {
   background: rgba(var(--tone-rgb), 0.16);
   border-color: var(--tone);
@@ -2229,15 +2239,9 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
   transform: translateY(-1px);
 }
 
-/* Keep media cells vertically centred with the rest of the log row. */
-.log-table td.event-links { display: table-cell; }
-.log-table td.event-links > * { vertical-align: middle; }
-.log-table td.event-links > * + * { margin-left: 12px; }
-
 /* ---------- Row action hover (sokourse platform-list style) ----------
    Like Nebular tiny outline buttons: hover keeps the outline colour and adds
    a soft tint of it plus a 1px lift, instead of filling solid. */
-.event-links .link-btn.tone:not(:disabled):active { background: rgba(var(--tone-rgb), 0.24); transform: translateY(0); }
 
 .icon-btn.danger { position: relative; }
 .icon-btn.danger:hover:not(:disabled) {
@@ -2469,8 +2473,8 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
 /* Needs review: the event to judge on the left, the next ones on the right */
 .review { flex: 1; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px; margin-top: 4px; }
 .review-now { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.review-shot, button.review-shot:hover:not(:disabled), button.review-shot:active:not(:disabled) { display: grid; flex: none; width: 100%; height: 260px; min-height: 0; padding: 0; overflow: hidden; border: 0; border-radius: 12px; background: var(--stage-bg); box-shadow: none; transform: none; }
-.review-shot img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.review-shot, button.review-shot:hover:not(:disabled), button.review-shot:active:not(:disabled) { display: grid; flex: none; position: relative; width: 100%; height: 260px; min-height: 0; padding: 0; overflow: hidden; border: 0; border-radius: 12px; background: var(--stage-bg); box-shadow: none; transform: none; }
+.review-shot img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .review-shot.is-empty { place-content: center; justify-items: center; gap: 6px; background: var(--surface-2); color: var(--text-2); font-size: var(--fs-3); }
 .review-about { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .review-who { display: flex; flex-direction: column; min-width: 0; }
@@ -2507,7 +2511,7 @@ button.review-btn.is-wrong:hover:not(:disabled) { border-color: var(--danger-tex
 .bar-plot { flex: 1; display: flex; border-bottom: 1px solid var(--border-strong); }
 .bar-slot { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; min-width: 0; padding: 0 1px; }
 .bar-slot:hover { background: linear-gradient(transparent, var(--surface-2)); }
-.bar { flex: none; width: 62%; max-width: 40px; border-radius: 4px 4px 0 0; background: var(--chart-bar); }
+.bar { flex: none; width: 62%; max-width: clamp(40px, 3.4vw, 96px); border-radius: 4px 4px 0 0; background: var(--chart-bar); }
 .bar.is-peak { background: var(--accent-fill); }
 /* Out of flow so a 100% bar still fits the plot. */
 .bar-value { height: 0; overflow: visible; color: var(--text); font-size: var(--fs-3-sm); font-weight: 650; line-height: 1; transform: translateY(-18px); }
@@ -2516,8 +2520,8 @@ button.review-btn.is-wrong:hover:not(:disabled) { border-color: var(--danger-tex
 .bar-axis > span > span { flex: none; white-space: nowrap; }
 
 /* Behaviors: names on the left, one bar each, number axis below. Each row paints its piece of the grid lines. */
-.hbar-chart { flex: 1; display: grid; grid-template-columns: fit-content(42%) minmax(0, 1fr); align-content: start; column-gap: 10px; margin-top: 4px; padding-right: 44px; }
-.hbar-chart ul { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; grid-auto-rows: minmax(34px, auto); align-content: start; margin: 0; padding: 0; list-style: none; }
+.hbar-chart { flex: 1; max-height: calc(var(--hbar-rows) * 76px + 20px); grid-template-rows: 1fr auto; display: grid; grid-template-columns: fit-content(42%) minmax(0, 1fr); column-gap: 10px; margin-top: 4px; padding-right: 44px; }
+.hbar-chart ul { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; grid-auto-rows: minmax(34px, 1fr); margin: 0; padding: 0; list-style: none; }
 .hbar-chart li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; font-size: var(--fs-3); }
 .hbar-name { text-align: right; line-height: 1.2; overflow-wrap: anywhere; }
 .hbar-track {
@@ -2525,7 +2529,7 @@ button.review-btn.is-wrong:hover:not(:disabled) { border-color: var(--danger-tex
   border-right: 1px solid var(--border);
   background: linear-gradient(to right, var(--border) 1px, transparent 1px) 0 0 / calc(100% / var(--hbar-steps)) 100% repeat-x;
 }
-.hbar { flex: none; height: 18px; border-radius: 0 4px 4px 0; background: var(--chart-bar); }
+.hbar { flex: none; height: clamp(18px, 50%, 38px); border-radius: 0 4px 4px 0; background: var(--chart-bar); }
 /* The bar under the pointer stays, the others step back. */
 .bar, .hbar { transition: width 0.3s var(--ease), height 0.3s var(--ease), opacity var(--dur) var(--ease); }
 .bar-plot:hover .bar-slot:not(:hover) .bar, .hbar-chart ul:hover li:not(:hover) .hbar { opacity: 0.4; }
@@ -2543,19 +2547,19 @@ button.review-btn.is-wrong:hover:not(:disabled) { border-color: var(--danger-tex
 :root { --slice-3: #958d7d; --slice-4: #cbc3b2; }
 :root[data-theme="dark"] { --slice-3: #6f86a6; --slice-4: #43587a; }
 .donut { flex: 1; display: flex; flex-wrap: wrap; align-content: center; align-items: center; justify-content: center; gap: 14px 32px; }
-.donut-ring { position: relative; flex: none; width: 138px; }
+.donut-ring { position: relative; flex: none; width: clamp(138px, 8vw, 240px); }
 .donut-ring svg { display: block; transform: rotate(-90deg); }
 .donut-ring circle { fill: none; stroke-width: 12; transition: opacity var(--dur) var(--ease), stroke-width var(--dur) var(--ease); }
 .donut-ring circle.is-on { stroke-width: 14; }
 .is-hovering circle:not(.is-on) { opacity: 0.35; }
 .donut-ring p { position: absolute; inset: 14%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
-.donut-ring strong { font-size: 1.6rem; font-weight: 650; line-height: 1.1; letter-spacing: -0.03em; }
+.donut-ring strong { font-size: clamp(1.6rem, 1.4vw, 2.6rem); font-weight: 650; line-height: 1.1; letter-spacing: -0.03em; }
 .donut-ring p span { max-width: 100%; overflow: hidden; color: var(--muted); font-size: var(--fs-3-sm); text-overflow: ellipsis; white-space: nowrap; }
 .slice-1 { stroke: var(--accent-fill); background: var(--accent-fill); }
 .slice-2 { stroke: var(--chart-bar); background: var(--chart-bar); }
 .slice-3 { stroke: var(--slice-3); background: var(--slice-3); }
 .slice-4 { stroke: var(--slice-4); background: var(--slice-4); }
-.donut-legend { flex: 1 1 180px; display: flex; flex-direction: column; max-width: 300px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-3); font-variant-numeric: tabular-nums; }
+.donut-legend { flex: 1 1 180px; display: flex; flex-direction: column; max-width: 360px; margin: 0; padding: 0; list-style: none; font-size: var(--fs-3); font-variant-numeric: tabular-nums; }
 .donut-legend li.is-on { background: var(--surface-2); }
 .donut-legend li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 40px; align-items: center; gap: 8px; margin: 0 -8px; padding: 4px 8px; border-radius: 8px; transition: background var(--dur) var(--ease); }
 .donut-legend strong { font-weight: 650; text-align: right; }
@@ -2566,6 +2570,22 @@ button.review-btn.is-wrong:hover:not(:disabled) { border-color: var(--danger-tex
 .tile-change { align-self: center; padding: 2px 9px; border-radius: 999px; background: var(--accent-soft); color: var(--text); font-size: var(--fs-3-sm); font-weight: 650; }
 
 .tile-bone { flex: 1; width: 100%; min-height: 120px; border-radius: 12px; }
+
+/* Desktop: when the window is taller than the tiles need, they share the extra height. */
+@media (min-width: 1181px) {
+  .bento { min-height: calc(100dvh - var(--header-h) - 126px); }
+  .review-shot, button.review-shot:hover:not(:disabled), button.review-shot:active:not(:disabled) { flex: 1 0 260px; height: auto; }
+}
+/* Very wide (large monitor or zoomed out): six columns, so the whole dashboard fits on one screen. */
+@media (min-width: 2200px) {
+  .bento {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-areas:
+      "review review review events events camera"
+      "review review review behaviors behaviors accuracy"
+      "seats seats videos videos found found";
+  }
+}
 
 @media (max-width: 1180px) {
   .bento {

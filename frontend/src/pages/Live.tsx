@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import { useState } from "react";
 import { Icon } from "../components/Icon";
 import { LiveMissedForm } from "../components/LiveMissedForm";
@@ -69,16 +70,17 @@ export default function Live({
   const liveStateLabel = liveState && LIVE_STATE_LABEL[liveState];
 
   return (
-    <div className="layout" style={{ display: active ? "grid" : "none" }}>
+    <div
+      className="layout"
+      style={{
+        display: active ? "grid" : "none",
+        ...(latest?.width && latest.height ? ({ "--stage-ratio": latest.width / latest.height } as CSSProperties) : undefined),
+      }}
+    >
       <div className="main-col">
         <div className="stage-card">
         <section
           className="stage"
-          style={
-            latest && latest.width && latest.height
-              ? { aspectRatio: latest.width / latest.height }
-              : undefined
-          }
         >
           <video
             ref={videoRef}

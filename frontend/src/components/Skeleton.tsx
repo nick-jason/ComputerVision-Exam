@@ -32,6 +32,14 @@ function TimeBones() {
   );
 }
 
+function ActionBones() {
+  return (
+    <td className="log-actions">
+      <div className="row-actions"><Bone w={34} h={34} r={10} /><Bone w={34} h={34} r={10} /></div>
+    </td>
+  );
+}
+
 export function EventsTableSkeleton() {
   return (
     <Loading label="Loading events…">
@@ -40,31 +48,32 @@ export function EventsTableSkeleton() {
           <thead>
             <tr>
               <th className="log-select"><Bone w={17} h={17} r={4} /></th>
-              {["Time", "Person", "Behavior", "Confidence", "Media", "Correct?", ""].map((h) => <th key={h}>{h}</th>)}
+              {["Behavior", "Person", "Detected", "Confidence", "Review"].map((h) => <th key={h}>{h}</th>)}
+              <th className="log-actions">Actions</th>
             </tr>
           </thead>
           <tbody>
             {rows(10).map((i) => (
               <tr key={i}>
                 <td className="log-select"><Bone w={17} h={17} r={4} /></td>
-                <td><TimeBones /></td>
                 <td>
-                  <span className="person-cell">
-                    <Bone w={48} h={48} r={10} />
-                    <span className="bone-stack">
-                      <Bone w={78} />
-                      <Bone w={92} h={9} />
-                    </span>
+                  <div className="event-what">
+                    <Bone w={80} h={48} r={8} />
+                    <Bone w={vary(i, [112, 94, 134])} h={24} r={999} />
+                  </div>
+                </td>
+                <td>
+                  <span className="bone-stack">
+                    <Bone w={78} />
+                    <Bone w={92} h={9} />
                   </span>
                 </td>
-                <td><Bone w={vary(i, [112, 94, 134])} h={26} r={999} /></td>
+                <td><TimeBones /></td>
                 <td><Bone w={96} h={8} r={999} /></td>
-                <td className="event-links">
-                  <Bone w={64} h={48} r={6} />
-                  <Bone w={34} h={34} r={9} />
+                <td className="log-review">
+                  <span className="verdict-cell"><Bone w={92} h={34} r={10} /><Bone w={84} h={34} r={10} /></span>
                 </td>
-                <td><Bone w={72} h={34} r={999} /></td>
-                <td><Bone w={34} h={34} r={9} /></td>
+                <ActionBones />
               </tr>
             ))}
           </tbody>
@@ -86,15 +95,16 @@ export function VideosTableSkeleton() {
           <thead>
             <tr>
               <th className="log-select"><Bone w={17} h={17} r={4} /></th>
-              {["Uploaded", "File", "Behaviors", "Events", "Media", "Action"].map((h) => <th key={h}>{h}</th>)}
+              {["Video", "Uploaded", "Behaviors", "Events"].map((h) => <th key={h}>{h}</th>)}
+              <th className="log-actions">Actions</th>
             </tr>
           </thead>
           <tbody>
             {rows(6).map((i) => (
               <tr key={i}>
                 <td className="log-select"><Bone w={17} h={17} r={4} /></td>
-                <td><TimeBones /></td>
                 <td><Bone w={vary(i, [180, 130, 220])} /></td>
+                <td><TimeBones /></td>
                 <td>
                   <span className="video-behaviors">
                     <Bone w={vary(i, [110, 90, 124])} h={26} r={999} />
@@ -102,8 +112,7 @@ export function VideosTableSkeleton() {
                   </span>
                 </td>
                 <td><Bone w={20} /></td>
-                <td><Bone w={67} h={28} r={999} /></td>
-                <td><Bone w={34} h={34} r={9} /></td>
+                <ActionBones />
               </tr>
             ))}
           </tbody>
@@ -116,19 +125,36 @@ export function VideosTableSkeleton() {
 
 function JobRows({ manage = false }: { manage?: boolean }) {
   return (
-    <ul className={manage ? "job-list is-manage is-loading" : "job-list is-loading"}>
-      {rows(5).map((i) => (
-        <li key={i} className="job-row">
-          {manage && <Bone w={17} h={17} r={4} />}
-          <Bone w={40} h={40} r={10} />
-          <span className="bone-stack">
-            <Bone w={vary(i, [180, 130, 220])} h={14} />
-            <Bone w={vary(i, [110, 140])} h={10} />
-          </span>
-          <Bone w={vary(i, [52, 84])} h={24} r={999} />
-        </li>
-      ))}
-    </ul>
+    <div className="log-table-wrap jobs-wrap is-loading">
+      <table className="log-table jobs-table">
+        <thead>
+          <tr>
+            {manage && <th className="log-select"><Bone w={17} h={17} r={4} /></th>}
+            <th className="job-video">Video</th>
+            <th className="job-uploaded">Uploaded</th>
+            <th className="job-result">Result</th>
+            <th className="job-status">Status</th>
+            <th className="log-actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows(5).map((i) => (
+            <tr key={i}>
+              {manage && <td className="log-select"><Bone w={17} h={17} r={4} /></td>}
+              <td className="job-video">
+                <div className="job-file"><Bone w={40} h={40} r={10} /><Bone w={vary(i, [150, 110, 180])} h={14} /></div>
+              </td>
+              <td className="job-uploaded"><TimeBones /></td>
+              <td className="job-result"><Bone w={vary(i, [150, 110])} h={24} r={999} /></td>
+              <td className="job-status"><Bone w={56} h={24} r={999} /></td>
+              <td className="log-actions">
+                <div className="row-actions"><Bone w={34} h={34} r={10} />{manage && <Bone w={34} h={34} r={10} />}</div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -144,7 +170,7 @@ export function ResultsSkeleton() {
   return (
     <Loading label="Loading analysis results…">
       <div className="results-bar">
-        <span className="results-all"><Bone w={17} h={17} r={4} /><Bone w={60} /></span>
+        <span className="results-all"><Bone w={60} /></span>
         <Bone w={260} h={42} r={8} />
         <Bone w={150} h={42} r={8} />
       </div>
@@ -187,8 +213,12 @@ export function RecentEventsSkeleton() {
               <Bone w={vary(i, [170, 150])} h={10} />
             </span>
             <span className="event-actions">
-              <Bone w={34} h={34} r={10} />
-              <Bone w={34} h={34} r={10} />
+              <Bone w={92} h={34} r={10} />
+              <Bone w={88} h={34} r={10} />
+              <span className="event-media">
+                <Bone w={34} h={34} r={10} />
+                <Bone w={34} h={34} r={10} />
+              </span>
             </span>
           </li>
         ))}

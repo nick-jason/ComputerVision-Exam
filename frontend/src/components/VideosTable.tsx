@@ -5,8 +5,7 @@ import { behaviorLabel } from "../lib/behaviors";
 import type { MediaItem } from "../lib/events";
 import type { AnalysisJob } from "../types";
 import { HeaderFilter } from "./HeaderFilter";
-import { Icon } from "./Icon";
-import { LogTime, NoMatchesRow, SelectAllBox, SelectBox } from "./LogTableParts";
+import { LogTime, NoMatchesRow, RowAction, SelectAllBox, SelectBox } from "./LogTableParts";
 import { Pagination } from "./Pagination";
 import { TimeFilter } from "./TimeFilter";
 
@@ -47,20 +46,19 @@ export function VideosTable({
               <th className="log-select">
                 <SelectAllBox ids={table.visible.map((job) => job.id)} label="Select all videos on this page" selected={selectedIds} onSelect={onSelect} />
               </th>
+              <th>Video</th>
               <th className="th-filter">
                 <TimeFilter label="Uploaded" {...table.timeFilter} />
               </th>
-              <th>File</th>
               <th className="th-filter">
                 <HeaderFilter label="Behaviors" allLabel="All behaviors" {...table.behaviorFilter} />
               </th>
               <th>Events</th>
-              <th>Media</th>
-              <th>Action</th>
+              <th className="log-actions">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {table.visible.length === 0 && <NoMatchesRow colSpan={7} noun="videos" onClear={table.clearFilters} />}
+            {table.visible.length === 0 && <NoMatchesRow colSpan={6} noun="videos" onClear={table.clearFilters} />}
             {table.visible.map((job) => {
               const behaviors = Object.entries(job.summary?.by_behavior ?? {}).sort((a, b) => b[1].count - a[1].count);
               return (
@@ -68,8 +66,8 @@ export function VideosTable({
                   <td className="log-select">
                     <SelectBox id={job.id} label={`Select ${job.filename}`} selected={selectedIds} onSelect={onSelect} />
                   </td>
-                  <td className="log-time">{job.created_at ? <LogTime timestamp={job.created_at} /> : "—"}</td>
                   <td className="video-file" title={job.filename}>{job.filename}</td>
+                  <td className="log-time">{job.created_at ? <LogTime timestamp={job.created_at} /> : "—"}</td>
                   <td>
                     {behaviors.length > 0 ? (
                       <div className="video-behaviors">
@@ -82,28 +80,17 @@ export function VideosTable({
                     )}
                   </td>
                   <td>{behaviors.reduce((sum, [, b]) => sum + b.count, 0)}</td>
-                  <td className="event-links">
-                    <button
-                      type="button"
-                      className="link-btn tone tone-violet"
-                      aria-label={`Play ${job.filename}`}
-                      // Direct first; the player retries converted if it cannot decode.
-                      onClick={() => onView({ kind: "video", url: analysisVideoUrl(job.id).replace("?stream=1", ""), title: `Analyzed video · ${job.filename}` })}
-                    >
-                      <Icon name="play" size={14} />
-                      Play
-                    </button>
-                  </td>
-                  <td>
-                    <button
-                      type="button"
-                      className="icon-btn danger"
-                      data-tooltip="Delete video"
-                      aria-label={`Delete ${job.filename}`}
-                      onClick={() => onDelete(job)}
-                    >
-                      <Icon name="trash" size={16} />
-                    </button>
+                  <td className="log-actions">
+                    <div className="row-actions">
+                      <RowAction
+                        icon="play"
+                        tooltip="Play video"
+                        label={`Play ${job.filename}`}
+                        // Direct first; the player retries converted if it cannot decode.
+                        onClick={() => onView({ kind: "video", url: analysisVideoUrl(job.id).replace("?stream=1", ""), title: `Analyzed video · ${job.filename}` })}
+                      />
+                      <RowAction icon="trash" danger tooltip="Delete video" label={`Delete ${job.filename}`} onClick={() => onDelete(job)} />
+                    </div>
                   </td>
                 </tr>
               );

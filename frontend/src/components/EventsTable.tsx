@@ -5,13 +5,14 @@ import { useLogTable, type LogTableColumns } from "../hooks/useLogTable";
 import { behaviorLabel } from "../lib/behaviors";
 import { clipOf, snapshotOf, type MediaItem } from "../lib/events";
 import { formatEventTime } from "../lib/format";
+import { who } from "../lib/seats";
 import type { EventRow } from "../types";
 import { BehaviorList } from "./BehaviorList";
 import { ConfidenceMeter } from "./ConfidenceMeter";
 import { EventVerdict } from "./EventVerdict";
 import { HeaderFilter } from "./HeaderFilter";
 import { Icon } from "./Icon";
-import { LogTime, NoMatchesRow, SelectAllBox, SelectBox } from "./LogTableParts";
+import { LogTime, NoMatchesRow, RowAction, SelectAllBox, SelectBox } from "./LogTableParts";
 import { Pagination } from "./Pagination";
 import { PersonCell } from "./PersonCell";
 import { TimeFilter } from "./TimeFilter";
@@ -50,20 +51,19 @@ export function EventsTable({
                 <SelectAllBox ids={pageIds} label="Select all events on this page" selected={selectedIds} onSelect={onSelect} />
               </th>
               <th className="th-filter">
-                <TimeFilter {...table.timeFilter} />
+                <HeaderFilter label="Behavior" allLabel="All behaviors" {...table.behaviorFilter} />
               </th>
               <th>Person</th>
               <th className="th-filter">
-                <HeaderFilter label="Behavior" allLabel="All behaviors" {...table.behaviorFilter} />
+                <TimeFilter label="Detected" {...table.timeFilter} />
               </th>
               <th>Confidence</th>
-              <th>Media</th>
-              <th>Correct?</th>
-              <th aria-label="Delete" />
+              <th>Review</th>
+              <th className="log-actions">Actions</th>
             </tr>
           </thead>
           <tbody>
-            {table.visible.length === 0 && <NoMatchesRow colSpan={8} noun="events" onClear={table.clearFilters} />}
+            {table.visible.length === 0 && <NoMatchesRow colSpan={7} noun="events" onClear={table.clearFilters} />}
             {table.visible.map((row, index) => (
               <tr
                 key={`${row.timestamp}-${row.behavior}-${index}`}
@@ -77,59 +77,50 @@ export function EventsTable({
                     onSelect={onSelect}
                   />
                 </td>
-                <td className="log-time">
-                  <LogTime timestamp={row.timestamp} />
+                <td>
+                  <div className="event-what">
+                    {fileUrl(row.snapshot_url) ? (
+                      <button
+                        type="button"
+                        className="thumb-btn"
+                        data-tooltip="View snapshot"
+                        aria-label={`View snapshot of ${behaviorLabel(row.behavior)} by ${who(row)}`}
+                        onClick={() => onView(snapshotOf(row))}
+                      >
+                        <img src={fileUrl(row.snapshot_url)} alt="" />
+                      </button>
+                    ) : (
+                      <span className="thumb-empty" title="No snapshot saved">
+                        <Icon name="image" size={18} />
+                      </span>
+                    )}
+                    <div className="event-what-text">
+                      <BehaviorList event={row} />
+                    </div>
+                  </div>
                 </td>
                 <td>
-                  <PersonCell row={row} onView={() => onView(snapshotOf(row))} />
+                  <PersonCell row={row} />
                 </td>
-                <td className="log-wrap">
-                  <BehaviorList event={row} />
+                <td className="log-time">
+                  <LogTime timestamp={row.timestamp} />
                 </td>
                 <td>
                   <ConfidenceMeter value={row.confidence} />
                   {!!row.suspicious_score && <div className="muted small">Score {row.suspicious_score}</div>}
                 </td>
-                <td className="event-links">
-                  {fileUrl(row.snapshot_url) && (
-                    <button
-                      type="button"
-                      className="thumb-btn"
-                      data-tooltip="View snapshot"
-                      aria-label="View snapshot"
-                      onClick={() => onView(snapshotOf(row))}
-                    >
-                      <img src={fileUrl(row.snapshot_url)} alt="snapshot" />
-                    </button>
-                  )}
-                  {fileUrl(row.clip_url) && (
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      data-tooltip="Play clip"
-                      aria-label="Play clip"
-                      onClick={() => onView(clipOf(row))}
-                    >
-                      <Icon name="film" size={16} />
-                    </button>
-                  )}
-                  {!fileUrl(row.snapshot_url) && !fileUrl(row.clip_url) && <span className="muted">—</span>}
+                <td className="log-review">
+                  <EventVerdict row={row} verdicts={verdicts} labelled />
                 </td>
-                <td>
-                  <EventVerdict row={row} verdicts={verdicts} />
-                </td>
-                <td>
-                  {row.id && (
-                    <button
-                      type="button"
-                      className="icon-btn danger"
-                      data-tooltip="Delete event"
-                      aria-label="Delete event"
-                      onClick={() => onDelete(row)}
-                    >
-                      <Icon name="trash" size={16} />
-                    </button>
-                  )}
+                <td className="log-actions">
+                  <div className="row-actions">
+                    {fileUrl(row.clip_url) && (
+                      <RowAction icon="play" tooltip="Play clip" label={`Play clip of ${behaviorLabel(row.behavior)} by ${who(row)}`} onClick={() => onView(clipOf(row))} />
+                    )}
+                    {row.id && (
+                      <RowAction icon="trash" danger tooltip="Delete event" label={`Delete ${behaviorLabel(row.behavior)} event by ${who(row)}`} onClick={() => onDelete(row)} />
+                    )}
+                  </div>
                 </td>
               </tr>
             ))}

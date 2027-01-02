@@ -4,7 +4,6 @@ import { Icon } from "../components/Icon";
 import { JobDetail } from "../components/JobDetail";
 import { JobList } from "../components/JobList";
 import { STATUS_LABEL, active } from "../components/JobStatus";
-import { SelectAllBox } from "../components/LogTableParts";
 import { ConfirmDialog } from "../components/Modal";
 import { Pagination } from "../components/Pagination";
 import { ResultDetailSkeleton, ResultsSkeleton } from "../components/Skeleton";
@@ -277,15 +276,9 @@ export default function Results() {
       ) : (
         <>
           <div className="results-bar">
-            <label className="results-all">
-              <SelectAllBox
-                ids={visible.filter((j) => !active(j)).map((j) => j.id)}
-                label="Select all finished results on this page"
-                selected={deletion.selected}
-                onSelect={deletion.setSelected}
-              />
+            <span className="results-all">
               {matches.length} {matches.length === 1 ? "video" : "videos"}
-            </label>
+            </span>
             <span className="results-search">
               <Icon name="search" size={16} />
               <input

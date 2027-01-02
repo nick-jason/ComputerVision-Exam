@@ -82,29 +82,31 @@ export function RecentEvents({
                 </div>
               </div>
               <span className="event-actions">
-                <EventVerdict row={row} verdicts={verdicts} />
-                {fileUrl(row.snapshot_url) && (
-                  <button
-                    type="button"
-                    className="event-icon-btn tone tone-amber"
-                    onClick={() => onView(snapshotOf(row))}
-                    title="View snapshot"
-                    aria-label="View snapshot"
-                  >
-                    <Icon name="image" size={16} />
-                  </button>
-                )}
-                {fileUrl(row.clip_url) && (
-                  <button
-                    type="button"
-                    className="event-icon-btn tone tone-violet"
-                    onClick={() => onView(clipOf(row))}
-                    title="Play clip"
-                    aria-label="Play clip"
-                  >
-                    <Icon name="film" size={16} />
-                  </button>
-                )}
+                <EventVerdict row={row} verdicts={verdicts} labelled />
+                <span className="event-media">
+                  {fileUrl(row.snapshot_url) && (
+                    <button
+                      type="button"
+                      className="event-icon-btn tone tone-amber"
+                      onClick={() => onView(snapshotOf(row))}
+                      data-tooltip="View snapshot"
+                      aria-label="View snapshot"
+                    >
+                      <Icon name="image" size={16} />
+                    </button>
+                  )}
+                  {fileUrl(row.clip_url) && (
+                    <button
+                      type="button"
+                      className="event-icon-btn tone tone-violet"
+                      onClick={() => onView(clipOf(row))}
+                      data-tooltip="Play clip"
+                      aria-label="Play clip"
+                    >
+                      <Icon name="play" size={16} />
+                    </button>
+                  )}
+                </span>
               </span>
             </li>
             );
