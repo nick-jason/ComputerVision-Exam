@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cancelAnalysis, deleteAnalysis, fetchAnalysisJob, fetchAnalysisJobs } from "../api";
+import { HeaderFilter } from "../components/HeaderFilter";
 import { Icon } from "../components/Icon";
 import { JobDetail } from "../components/JobDetail";
 import { JobList } from "../components/JobList";
@@ -116,12 +117,12 @@ export default function Results() {
     }
   }
 
-  const matches = useMemo(() => {
+  // Found by name; the status menu counts these, so each count is what choosing it will show.
+  const found = useMemo(() => {
     const needle = search.trim().toLowerCase();
-    return jobs.filter(
-      (j) => (status === "all" || j.status === status) && (!needle || j.filename.toLowerCase().includes(needle)),
-    );
-  }, [jobs, search, status]);
+    return needle ? jobs.filter((j) => j.filename.toLowerCase().includes(needle)) : jobs;
+  }, [jobs, search]);
+  const matches = useMemo(() => (status === "all" ? found : found.filter((j) => j.status === status)), [found, status]);
   const currentPage = Math.min(page, Math.max(1, Math.ceil(matches.length / PAGE_SIZE)));
   const visible = matches.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const selectedCount = deletion.selected.size;
@@ -296,22 +297,37 @@ export default function Results() {
                   setPage(1);
                 }}
               />
+              {search && (
+                <button
+                  type="button"
+                  className="search-clear"
+                  aria-label="Clear search"
+                  onClick={(e) => {
+                    setSearch("");
+                    setPage(1);
+                    e.currentTarget.parentElement?.querySelector("input")?.focus();
+                  }}
+                >
+                  <Icon name="x" size={14} />
+                </button>
+              )}
             </span>
-            <select
-              aria-label="Status"
+            <HeaderFilter
+              field
+              label="Status"
+              allLabel="All statuses"
+              allCount={found.length}
               value={status}
-              onChange={(e) => {
-                setStatus(e.target.value);
+              options={statuses.map((value) => ({
+                value,
+                label: STATUS_LABEL[value],
+                count: found.filter((j) => j.status === value).length,
+              }))}
+              onChange={(value) => {
+                setStatus(value);
                 setPage(1);
               }}
-            >
-              <option value="all">All statuses</option>
-              {statuses.map((value) => (
-                <option key={value} value={value}>
-                  {STATUS_LABEL[value]}
-                </option>
-              ))}
-            </select>
+            />
           </div>
           {matches.length === 0 ? (
             <StateView

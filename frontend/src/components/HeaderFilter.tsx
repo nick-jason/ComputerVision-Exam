@@ -17,6 +17,8 @@ interface Props {
   value: string; // "all" or one option value
   options: HeaderFilterOption[];
   onChange: (value: string) => void;
+  /** Standalone button above a table instead of a column title; its menu lines up with the right edge. */
+  field?: boolean;
 }
 
 /** Below this much room (px) the menu moves up instead of shrinking further. */
@@ -29,7 +31,7 @@ const MIN_MENU_HEIGHT = 280;
  * window: it scrolls when taller than the room below the header, and moves up
  * when that room is very small.
  */
-export function useHeaderPopover() {
+export function useHeaderPopover(alignRight = false) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<CSSProperties>({ top: 0, left: 0 });
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -44,10 +46,10 @@ export function useHeaderPopover() {
     const top = Math.max(edge, Math.min(r.bottom + 6, window.innerHeight - edge - Math.min(menu.offsetHeight, MIN_MENU_HEIGHT)));
     setPos({
       top,
-      left: Math.max(edge, Math.min(r.left, window.innerWidth - menu.offsetWidth - edge)),
+      left: Math.max(edge, Math.min(alignRight ? r.right - menu.offsetWidth : r.left, window.innerWidth - menu.offsetWidth - edge)),
       "--menu-room": `${window.innerHeight - top - edge}px`,
     } as CSSProperties);
-  }, [open]);
+  }, [open, alignRight]);
 
   useEffect(() => {
     if (!open) return;
@@ -74,8 +76,8 @@ export function useHeaderPopover() {
 }
 
 /** Table-header filter: the column title is the trigger for a single-choice menu. */
-export function HeaderFilter({ label, allLabel, allCount, value, options, onChange }: Props) {
-  const { open, setOpen, pos, triggerRef, menuRef } = useHeaderPopover();
+export function HeaderFilter({ label, allLabel, allCount, value, options, onChange, field = false }: Props) {
+  const { open, setOpen, pos, triggerRef, menuRef } = useHeaderPopover(field);
   const [activeIdx, setActiveIdx] = useState(0);
 
   const rows: HeaderFilterOption[] = [{ value: "all", label: allLabel, count: allCount }, ...options];
@@ -124,9 +126,10 @@ export function HeaderFilter({ label, allLabel, allCount, value, options, onChan
       <button
         ref={triggerRef}
         type="button"
-        className={`hf-trigger${value !== "all" ? " is-active" : ""}${open ? " is-open" : ""}`}
+        className={`${field ? "filter-btn" : "hf-trigger"}${value !== "all" ? " is-active" : ""}${open ? " is-open" : ""}`}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-label={field ? `${label}: ${selected?.label ?? allLabel}` : undefined}
         title={selected ? `${label}: ${selected.label}` : `Filter by ${label.toLowerCase()}`}
         onClick={() => setOpen((o) => !o)}
         onKeyDown={(e) => {
@@ -136,7 +139,7 @@ export function HeaderFilter({ label, allLabel, allCount, value, options, onChan
           }
         }}
       >
-        <span>{selected ? selected.label : label}</span>
+        <span>{selected ? selected.label : field ? allLabel : label}</span>
         <Icon name="chevronDown" size={14} />
       </button>
       {open &&

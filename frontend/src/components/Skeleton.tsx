@@ -171,8 +171,8 @@ export function ResultsSkeleton() {
     <Loading label="Loading analysis results…">
       <div className="results-bar">
         <span className="results-all"><Bone w={60} /></span>
-        <Bone w={260} h={42} r={8} />
-        <Bone w={150} h={42} r={8} />
+        <Bone w={300} h={40} r={20} />
+        <Bone w={150} h={40} r={20} />
       </div>
       <JobRows manage />
     </Loading>
