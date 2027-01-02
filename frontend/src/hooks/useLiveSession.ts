@@ -5,7 +5,7 @@ import { loadSeats, saveSeats, seatsMessage, seatsValid } from "../lib/seats";
 import { clearCanvas, drawResult } from "../overlay";
 import type { FrameResult, Seat, User } from "../types";
 
-const CAPTURE_WIDTH = 640;
+const CAPTURE_WIDTH = 1280; // smaller frames lose the back rows, whatever the server's imgsz
 const CAPTURE_INTERVAL_MS = 100; // ~10 fps uploads; server inference is the bottleneck
 
 /**
@@ -106,7 +106,7 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
     if (!video || !ws || ws.readyState !== WebSocket.OPEN) return;
     if (video.videoWidth === 0) return;
     // Latest-wins: drop frames while the socket is backed up.
-    if (ws.bufferedAmount > 300_000) return;
+    if (ws.bufferedAmount > 600_000) return;
 
     const width = Math.min(CAPTURE_WIDTH, video.videoWidth);
     const height = Math.round((width * video.videoHeight) / video.videoWidth);
@@ -195,7 +195,7 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
     try {
       if (!streamRef.current) {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: "user" },
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" },
           audio: false,
         });
         streamRef.current = stream;
@@ -237,6 +237,12 @@ export function useLiveSession(user: User | null, onSessionClosed?: () => void) 
       timerRef.current = undefined;
       wsRef.current = null;
       setStreaming(false);
+      // Only replace a "running" message; a refusal or error already says why.
+      setStatus((prev) =>
+        prev && /^(Live|Connected|Loading)/.test(prev)
+          ? "Connection lost. Nothing is being analyzed; click Start analysis."
+          : prev,
+      );
       if (userRef.current?.role === "owner") closedRef.current?.();
     };
   }

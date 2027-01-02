@@ -61,8 +61,7 @@ class Recorder:
         self.fps_hint = float(fps_hint)
         self.max_clip_s = float(max_clip_s)
         self.snapshot_coalesce_s = float(snapshot_coalesce_s)
-        self._last_snapshot_path = ""
-        self._last_snapshot_perf = float("-inf")
+        self._last_snapshots: dict[int, tuple[str, float]] = {}  # track -> path, time
         self._ring: deque = deque()
         self._pending: list[_PendingClip] = []
         self._lock = threading.Lock()
@@ -77,6 +76,11 @@ class Recorder:
     def is_recording(self) -> bool:
         with self._lock:
             return bool(self._pending)
+
+    def pending_clips(self) -> set[str]:
+        """Paths of the clips still recording."""
+        with self._lock:
+            return {str(clip.path) for clip in self._pending}
 
     # ------------------------------------------------------------------ frames
 
@@ -119,18 +123,18 @@ class Recorder:
         writing a near-duplicate file for a simultaneous alert."""
         if not self.enabled or frame is None:
             return ""
-        if start_perf is not None and self._last_snapshot_path:
-            age = float(start_perf) - self._last_snapshot_perf
-            if 0.0 <= age <= self.snapshot_coalesce_s and Path(self._last_snapshot_path).exists():
-                return self._last_snapshot_path
+        last_path, last_perf = self._last_snapshots.get(int(track_id), ("", 0.0))
+        if start_perf is not None and last_path:
+            age = float(start_perf) - last_perf
+            if 0.0 <= age <= self.snapshot_coalesce_s and Path(last_path).exists():
+                return last_path
         import cv2
 
         path = self._unique_path(self.snapshots_dir, self._stem(behavior, track_id, started_wall), ".jpg")
         try:
             if cv2.imwrite(str(path), frame):
-                self._last_snapshot_path = str(path)
                 if start_perf is not None:
-                    self._last_snapshot_perf = float(start_perf)
+                    self._last_snapshots[int(track_id)] = (str(path), float(start_perf))
                 return str(path)
             print(f"[recorder] snapshot write failed: {path}", file=sys.stderr, flush=True)
         except Exception as exc:

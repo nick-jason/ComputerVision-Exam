@@ -133,21 +133,23 @@ class SupabaseStorageUploader:
             import requests
 
             delete = requests.delete
-        try:
-            response = delete(
-                url,
-                headers={**self._headers(), "Content-Type": "application/json"},
-                json={"prefixes": keys},
-                timeout=self.timeout,
-            )
-        except Exception as exc:
-            print(f"[storage] delete failed: {exc}", file=sys.stderr, flush=True)
-            return False
-        status = int(getattr(response, "status_code", 0) or 0)
-        if 200 <= status < 300:
-            return True
-        print(f"[storage] delete failed: HTTP {status}", file=sys.stderr, flush=True)
-        return False
+        # The API takes at most 1000 keys per request.
+        for start in range(0, len(keys), 1000):
+            try:
+                response = delete(
+                    url,
+                    headers={**self._headers(), "Content-Type": "application/json"},
+                    json={"prefixes": keys[start : start + 1000]},
+                    timeout=self.timeout,
+                )
+            except Exception as exc:
+                print(f"[storage] delete failed: {exc}", file=sys.stderr, flush=True)
+                return False
+            status = int(getattr(response, "status_code", 0) or 0)
+            if not (200 <= status < 300):
+                print(f"[storage] delete failed: HTTP {status}", file=sys.stderr, flush=True)
+                return False
+        return True
 
 
 class StorageUploadQueue:

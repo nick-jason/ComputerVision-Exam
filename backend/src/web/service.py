@@ -241,7 +241,8 @@ class FrameService:
         """Apply one completed pipeline result (tracks/behaviors/events)."""
         wall = datetime.now() if wall_now is None else wall_now
         frame_seq = int(result.seq)
-        frame = self._latest_frame
+        # Draw and record on the frame the boxes came from, not the newest one.
+        frame = self._latest_frame if result.frame is None else result.frame
         self.tracks.update(
             result.poses, now=result.submitted_at, kpt_conf=self.beh_kpt_conf
         )
@@ -398,8 +399,10 @@ class FrameService:
                     )
         for record in finished:
             self.event_logger.log(record)
-        if not self.recorder.is_recording:
-            self.event_logger.flush_pending_groups(self.event_manager.open_clips())
+        # Each row waits only for its own clip, not for a quiet moment in the room.
+        self.event_logger.flush_pending_groups(
+            self.event_manager.open_clips() | self.recorder.pending_clips()
+        )
 
     # ---------------------------------------------------------------- misc
 

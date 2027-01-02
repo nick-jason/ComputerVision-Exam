@@ -38,6 +38,7 @@ class PipelineResult:
     detect_ms: float
     faces: Dict[int, Optional[float]]  # track_id -> MAR (None = no face found)
     ears: Dict[int, Optional[float]] = field(default_factory=dict)  # track_id -> EAR
+    frame: Optional[np.ndarray] = None  # the analyzed frame; newer ones may have arrived since
 
 
 class PipelineEngine:
@@ -153,6 +154,7 @@ class PipelineEngine:
             detect_ms=float(detect_ms),
             faces=faces,
             ears=ears,
+            frame=frame,
         )
 
     def detect_seats(self, frame: np.ndarray) -> List[DetectionBox]:

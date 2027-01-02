@@ -40,15 +40,18 @@ function drawLabel(
   x: number,
   y: number,
   background: string,
-  font = "14px system-ui, sans-serif",
+  size = 14,
+  weight = "",
 ): void {
-  ctx.font = font;
+  // Sizes are for a 640px-wide frame; bigger frames are shrunk more on screen.
+  const k = Math.max(1, ctx.canvas.width / 640);
+  ctx.font = `${weight} ${size * k}px system-ui, sans-serif`.trim();
   const tw = ctx.measureText(text).width;
-  const labelY = Math.max(18, y - 6);
+  const labelY = Math.max(18 * k, y - 6 * k);
   ctx.fillStyle = background;
-  ctx.fillRect(x, labelY - 16, tw + 10, 20);
+  ctx.fillRect(x, labelY - 16 * k, tw + 10 * k, 20 * k);
   ctx.fillStyle = "#000000";
-  ctx.fillText(text, x + 5, labelY - 2);
+  ctx.fillText(text, x + 5 * k, labelY - 2 * k);
 }
 
 function drawSeats(ctx: CanvasRenderingContext2D, result: FrameResult): void {
@@ -56,7 +59,7 @@ function drawSeats(ctx: CanvasRenderingContext2D, result: FrameResult): void {
   for (const seat of result.seats ?? []) {
     const points = corners(seat);
     ctx.strokeStyle = COLOR_SEAT;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2 * Math.max(1, width / 640);
     ctx.beginPath();
     for (const [x, y] of points) ctx.lineTo(x * width, y * height);
     ctx.closePath();
@@ -70,7 +73,7 @@ export function drawResult(ctx: CanvasRenderingContext2D, result: FrameResult): 
   const width = ctx.canvas.width;
   const height = ctx.canvas.height;
   ctx.clearRect(0, 0, width, height);
-  const thickness = Math.max(1, Math.round(Math.min(width, height) / 480));
+  const thickness = Math.max(1, Math.round(width / 640), Math.round(Math.min(width, height) / 480));
   const radius = Math.max(2, thickness + 1);
 
   drawSeats(ctx, result);
@@ -88,7 +91,7 @@ export function drawResult(ctx: CanvasRenderingContext2D, result: FrameResult): 
 
     const who = person.seat ?? (person.track_id !== null ? `#${person.track_id}` : "det");
     const label = [who, String(score), person.activity].filter(Boolean).join(" · ");
-    drawLabel(ctx, label, x1, y1 - 6, color, "bold 15px system-ui, sans-serif");
+    drawLabel(ctx, label, x1, y1 - 6, color, 15, "bold");
 
     ctx.lineWidth = thickness;
     for (const [a, b] of SKELETON_EDGES) {

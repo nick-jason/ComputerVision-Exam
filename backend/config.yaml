@@ -11,7 +11,7 @@ inference:                     # (M1)
   device: auto                 # auto | cuda | cpu
   imgsz: 1280                  # pose size; 640 misses the back rows of a classroom
   model_pose: models/yolo26n-pose.pt
-  model_detect: models/yolo26s.pt        # (M3) cell-phone detector ("s": finds phones "n" misses)
+  model_detect: models/yolo26s.pt        # (M3) cell-phone detector; own 3-class model: models/yolo26-devices.pt
   detect_labels: [cell phone, earbuds, smartwatch]  # resolved against the model's own class names
   face_task: models/face_landmarker.task # (M3) MediaPipe face landmarks
   conf: 0.25
@@ -102,7 +102,7 @@ recording:                     # (M4 active)
   save_clips: true
   save_snapshots: true
   max_clip_s: 30             # total clip length incl. pre-roll; the log keeps full start/end
-  snapshot_coalesce_s: 2.0     # reuse one snapshot for alerts within this window
+  snapshot_coalesce_s: 2.0     # reuse a person's snapshot for their alerts within this window
 
 alerts:                        # (M4 active; webhooks need .env, see .env.example)
   beep: true

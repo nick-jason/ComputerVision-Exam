@@ -241,7 +241,7 @@ buttons. Turn it off before exposing the server to the internet.
 | Live analysis | Yes | Yes, up to 5 minutes per session (`web.showcase_session_max_s`) |
 | Events saved | Yes, in `events/owner/` (or Supabase) | Never; only a log in the browser |
 | Event log page | Yes | No |
-| Video analysis uploads | Yes | Yes (annotated output kept in Storage; original discarded), one at a time |
+| Video analysis uploads | Yes | Yes (annotated output kept; original discarded), one at a time |
 
 There are exactly these two accounts, with no sign-up. Only one live
 session can run at a time, because both share one GPU pipeline.
@@ -283,8 +283,10 @@ session can run at a time, because both share one GPU pipeline.
   When Supabase Storage is configured, an **annotated output video**
   (skeleton/tags drawn like live clips) is uploaded to
   `<user>/outputs/<job-id>/…` on completion and replayable from the job
-  detail once the job is `done` — the raw original is never retained.
-  Otherwise jobs are results-only. Results are a summary by behavior plus
+  detail once the job is `done`. The raw original is never uploaded; only the
+  owner's is kept, on this PC, as described above. If the upload fails, the
+  annotated video stays in `events/owner/outputs/` (showcase users' too) and
+  plays from there. Without Storage, jobs are results-only. Results are a summary by behavior plus
   detected events (kept on this page only — uploaded-video events do not
   appear in the live Event Log). **Cancel**
   stops a queued/processing job and discards its partial results. Each user

@@ -441,6 +441,78 @@ def _load_model(cls, weights: str, device: str, imgsz: int, **kwargs):
     return cls(weights=weights, device=device, imgsz=imgsz, **kwargs)
 
 
+def build_pipeline(config: dict) -> PipelineEngine:
+    """The inference pipeline for the desktop app and the web server (no camera).
+
+    The M3 engines are optional: a missing/broken one disables only its feature.
+    """
+    inference_cfg = config.get("inference", {}) or {}
+    device = resolve_device(inference_cfg.get("device", "auto"))
+    configure_torch(device, benchmark=bool(inference_cfg.get("cudnn_benchmark", False)))
+    # Current key is `quantize: 16`; legacy `half: true/false` configs still work.
+    if "quantize" in inference_cfg:
+        quantize_cfg = inference_cfg.get("quantize")
+    else:
+        quantize_cfg = 16 if inference_cfg.get("half", True) else None
+    kpt_conf = float(inference_cfg.get("kpt_conf", 0.5))
+    print(f"[models] device={describe(device)} quantize={quantize_cfg}", flush=True)
+
+    pose = _load_model(
+        PoseEngine,
+        weights=inference_cfg.get("model_pose", "models/yolo26n-pose.pt"),
+        device=device,
+        imgsz=int(inference_cfg.get("imgsz", 640)),
+        conf=float(inference_cfg.get("conf", 0.25)),
+        iou=float(inference_cfg.get("iou", 0.7)),
+        tracker=(config.get("tracking", {}) or {}).get("tracker", "bytetrack.yaml"),
+        kpt_conf=kpt_conf,
+        quantize=quantize_cfg,
+    )
+    if inference_cfg.get("warmup", False):
+        pose.warmup()
+        print("[models] pose warmup done", flush=True)
+
+    phone_engine = None
+    try:
+        phone_engine = _load_model(
+            ObjectEngine,
+            weights=inference_cfg.get("model_detect", "models/yolo26n.pt"),
+            device=device,
+            # Phones are small: detect at a larger size than pose (configurable).
+            imgsz=int(inference_cfg.get("detect_imgsz", 960)),
+            conf=float(inference_cfg.get("detect_conf", 0.10)),
+            iou=float(inference_cfg.get("iou", 0.7)),
+            # Resolve classes by name; without it a custom model keeps the COCO id 67 filter.
+            labels=tuple(inference_cfg.get("detect_labels") or ()) or None,
+            quantize=quantize_cfg,
+        )
+        if inference_cfg.get("warmup", False):
+            phone_engine.warmup()
+        print("[models] phone detector ready", flush=True)
+    except Exception as exc:
+        phone_engine = None
+        print(f"[models] phone detector disabled: {exc}", file=sys.stderr, flush=True)
+
+    face_engine = None
+    try:
+        face_engine = FaceEngine(
+            model_path=inference_cfg.get("face_task", "models/face_landmarker.task")
+        )
+        print("[models] face landmarks ready", flush=True)
+    except Exception as exc:
+        print(f"[models] face landmarks disabled: {exc}", file=sys.stderr, flush=True)
+
+    return PipelineEngine(
+        pose,
+        phone_engine,
+        face_engine,
+        detect_every_n=max(1, int(inference_cfg.get("detect_every_n", 2))),
+        face_hz=float(inference_cfg.get("face_hz", 15)),
+        max_face_tracks=int(inference_cfg.get("max_face_tracks", 2)),
+        kpt_conf=float((config.get("thresholds", {}) or {}).get("kpt_conf", kpt_conf)),
+    )
+
+
 def _apply_pipeline_result(
     tracks: TrackManager,
     result: PipelineResult,
@@ -497,96 +569,24 @@ def main(argv: list[str] | None = None) -> int:
 
     source = _as_source(args.source if args.source is not None else camera_cfg["index"])
     window = str(display_cfg.get("window_name", "LiveComputerVision"))
-    device = resolve_device(args.device or inference_cfg.get("device", "auto"))
-    configure_torch(
-        device, benchmark=bool(inference_cfg.get("cudnn_benchmark", True))
-    )
-    imgsz = int(args.imgsz or inference_cfg.get("imgsz", 640))
+    if args.device:
+        inference_cfg["device"] = args.device
+    if args.imgsz:
+        inference_cfg["imgsz"] = args.imgsz
+    device = resolve_device(inference_cfg.get("device", "auto"))
     kpt_conf = float(inference_cfg.get("kpt_conf", 0.5))
-    # Current key is `quantize: 16`; legacy `half: true/false` configs still work.
-    if "quantize" in inference_cfg:
-        quantize_cfg = inference_cfg.get("quantize")
-    else:
-        quantize_cfg = 16 if inference_cfg.get("half", True) else None
-    quantize_effective = quantize_cfg if device.startswith("cuda") else None
     use_async = bool(inference_cfg.get("async", True))
 
-    print(
-        f"[m1] device={describe(device)} imgsz={imgsz} source={source!r} "
-        f"quantize={quantize_effective} async={use_async}"
-    )
+    print(f"[m1] imgsz={inference_cfg.get('imgsz', 640)} source={source!r} async={use_async}")
 
-    pose = _load_model(
-        PoseEngine,
-        weights=inference_cfg.get("model_pose", "models/yolo26n-pose.pt"),
-        device=device,
-        imgsz=imgsz,
-        conf=float(inference_cfg.get("conf", 0.25)),
-        iou=float(inference_cfg.get("iou", 0.7)),
-        tracker=config.get("tracking", {}).get("tracker", "bytetrack.yaml"),
-        kpt_conf=kpt_conf,
-        quantize=quantize_cfg,
-    )
-
-    if inference_cfg.get("warmup", True):
-        started = time.perf_counter()
-        pose.warmup()
-        print(f"[m1] warmup {1000 * (time.perf_counter() - started):.0f} ms")
+    # O2: one worker owns pose + detector + face (see src/pipeline.py).
+    pipeline = build_pipeline(config)
 
     beh_kpt_conf = float(thresholds.get("kpt_conf", kpt_conf))
     track_cfg = config.get("tracking", {})
     tracks = TrackManager(
         window_s=float(track_cfg.get("window_s", 10.0)),
         stale_s=float(track_cfg.get("stale_s", 2.0)),
-    )
-
-    # M3 engines are optional: a missing/broken one disables only its feature.
-    detect_every_n = max(1, int(inference_cfg.get("detect_every_n", 2)))
-    face_hz = float(inference_cfg.get("face_hz", 15))
-    phone_engine: ObjectEngine | None = None
-    try:
-        phone_engine = _load_model(
-            ObjectEngine,
-            weights=inference_cfg.get("model_detect", "models/yolo26n.pt"),
-            device=device,
-            # Phones are small: detect at a larger size than pose (configurable).
-            imgsz=int(inference_cfg.get("detect_imgsz", 960)),
-            conf=float(inference_cfg.get("detect_conf", 0.10)),
-            iou=float(inference_cfg.get("iou", 0.7)),
-            labels=tuple(inference_cfg.get("detect_labels") or ()) or None,
-            quantize=quantize_cfg,
-        )
-        if inference_cfg.get("warmup", True):
-            # Pay the 960px FP16 autotune here, not on the worker's first frames.
-            warm_started = time.perf_counter()
-            phone_engine.warmup()
-            print(
-                f"[m1] phone detector warmup {1000 * (time.perf_counter() - warm_started):.0f} ms"
-            )
-        print(f"[m1] phone detector ready (cell phone, every {detect_every_n} frames)")
-    except Exception as exc:
-        print(f"[m1] phone detector disabled: {exc}", file=sys.stderr, flush=True)
-        phone_engine = None
-
-    face_engine: FaceEngine | None = None
-    try:
-        face_engine = FaceEngine(
-            model_path=inference_cfg.get("face_task", "models/face_landmarker.task")
-        )
-        print(f"[m1] face landmarks ready (capped at {face_hz:g} Hz)")
-    except Exception as exc:
-        print(f"[m1] face landmarks disabled: {exc}", file=sys.stderr, flush=True)
-        face_engine = None
-
-    # O2: one worker owns pose + detector + face (see src/pipeline.py).
-    pipeline = PipelineEngine(
-        pose,
-        phone_engine,
-        face_engine,
-        detect_every_n=detect_every_n,
-        face_hz=face_hz,
-        max_face_tracks=int(inference_cfg.get("max_face_tracks", 2)),
-        kpt_conf=beh_kpt_conf,
     )
 
     # M4: events, logging, recording, alerts (all optional-safe).
@@ -807,10 +807,9 @@ def main(argv: list[str] | None = None) -> int:
             if event_logger is not None:
                 for finished in finished_events:
                     event_logger.log(finished)
-                if not recorder.is_recording:
-                    # No clip in progress: write any buffered simultaneous
-                    # alerts as one merged log row per recording.
-                    event_logger.flush_pending_groups(event_manager.open_clips())
+                # Write buffered simultaneous alerts as one merged row per
+                # recording, as soon as that recording is done.
+                event_logger.flush_pending_groups(event_manager.open_clips() | recorder.pending_clips())
 
             if not args.headless:
                 cv2.imshow(window, frame)
@@ -865,8 +864,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         if event_logger is not None:
             event_logger.flush_pending_groups()
-        if face_engine is not None:
-            face_engine.close()
+        if pipeline.face_engine is not None:
+            pipeline.face_engine.close()
         frame_source.stop()
         if not args.headless:
             cv2.destroyAllWindows()

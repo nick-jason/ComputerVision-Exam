@@ -48,7 +48,7 @@ def parse_seats(raw: Any) -> list[dict]:
                 values = xs + ys
             else:
                 x1, y1, x2, y2 = values = tuple(float(v) for v in item["rect"])
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):  # float(10**400) overflows
             raise ValueError(f"Seat {name}: needs a rect of 4 numbers or a quad of 4 points.") from None
         # NaN fails every comparison, so this rejects it too.
         if not all(0.0 <= v <= 1.0 for v in values):

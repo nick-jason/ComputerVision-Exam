@@ -16,6 +16,7 @@ import time
 import uuid
 from contextlib import closing
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
 from urllib.parse import urlparse
@@ -36,16 +37,15 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app import _load_model, load_config
-from src.device import configure_torch, describe, resolve_device
+from app import build_pipeline, load_config
 from src.logger import CSV_FIELDS, LOG_FILE_LOCK
-from src.models import FaceEngine, ObjectEngine, PoseEngine
-from src.pipeline import PipelineEngine
 from src.seats import parse_seats, seat_rects
 from src.web.auth import LoginLimiter, User, UserStore, make_user_store
 from src.web import feedback
 from src.web.events_db import PostgresEventWriter
 from src.web.jobs import (
+    LOCAL_OUTPUT,
+    local_output_path,
     _db_create_job,
     _db_delete_job,
     _db_delete_job_events,
@@ -76,7 +76,7 @@ def _apply_control_message(service, text: str) -> bool:
             return False
         service.set_seats(message.get("seats"))
         return True
-    except (ValueError, AttributeError) as exc:
+    except (ValueError, AttributeError, RecursionError) as exc:  # deeply nested JSON
         print(f"[web] ignored control message: {exc}", file=sys.stderr, flush=True)
         return False
 
@@ -165,6 +165,8 @@ def _transcode_response(source: str, filename: str) -> Optional[FileResponse]:
     # A signed URL's token changes on every request; the object path does not.
     key = hashlib.sha256(source.split("?")[0].encode()).hexdigest()
     target = _PLAYBACK_DIR / f"{key}.mp4"
+    if target.is_file():  # seeking must not wait behind another video's conversion
+        return _playback_file(target, filename)
     # shortcut: one conversion at a time; lock per video if several users wait.
     with _PLAYBACK_LOCK:
         if not target.is_file():
@@ -189,6 +191,10 @@ def _transcode_response(source: str, filename: str) -> Optional[FileResponse]:
                 # The message would include the signed URL.
                 print(f"[web] video conversion failed: {type(exc).__name__}", file=sys.stderr, flush=True)
                 return None
+    return _playback_file(target, filename)
+
+
+def _playback_file(target: Path, filename: str) -> FileResponse:
     return FileResponse(
         target,
         media_type="video/mp4",
@@ -252,77 +258,12 @@ class AppState:
     analysis_max_duration_s: float = 600.0
     analysis_target_fps: float = 10.0
     analysis_max_queued: int = 10
+    detected_at: dict = field(default_factory=dict)  # username -> last seat detection
 
     @property
     def owner_output_dir(self) -> Path:
         recording = self.config.get("recording", {}) or {}
         return Path(str(recording.get("output_dir", "events"))) / "owner"
-
-
-def build_pipeline(config: dict) -> PipelineEngine:
-    """Build the shared inference pipeline exactly as app.py does (no camera)."""
-    inference_cfg = config.get("inference", {}) or {}
-    device = resolve_device(inference_cfg.get("device", "auto"))
-    configure_torch(device, benchmark=bool(inference_cfg.get("cudnn_benchmark", False)))
-    if "quantize" in inference_cfg:
-        quantize_cfg = inference_cfg.get("quantize")
-    else:
-        quantize_cfg = 16 if inference_cfg.get("half", True) else None
-    kpt_conf = float(inference_cfg.get("kpt_conf", 0.5))
-    print(f"[web] device={describe(device)} quantize={quantize_cfg}", flush=True)
-
-    pose = _load_model(
-        PoseEngine,
-        weights=inference_cfg.get("model_pose", "models/yolo26n-pose.pt"),
-        device=device,
-        imgsz=int(inference_cfg.get("imgsz", 640)),
-        conf=float(inference_cfg.get("conf", 0.25)),
-        iou=float(inference_cfg.get("iou", 0.7)),
-        tracker=(config.get("tracking", {}) or {}).get("tracker", "bytetrack.yaml"),
-        kpt_conf=kpt_conf,
-        quantize=quantize_cfg,
-    )
-    if inference_cfg.get("warmup", False):
-        pose.warmup()
-        print("[web] pose warmup done", flush=True)
-
-    phone_engine = None
-    try:
-        phone_engine = _load_model(
-            ObjectEngine,
-            weights=inference_cfg.get("model_detect", "models/yolo26n.pt"),
-            device=device,
-            imgsz=int(inference_cfg.get("detect_imgsz", 960)),
-            conf=float(inference_cfg.get("detect_conf", 0.10)),
-            iou=float(inference_cfg.get("iou", 0.7)),
-            # Resolve classes by name (like app.py); without it a custom model keeps the COCO id 67 filter.
-            labels=tuple(inference_cfg.get("detect_labels") or ()) or None,
-            quantize=quantize_cfg,
-        )
-        if inference_cfg.get("warmup", False):
-            phone_engine.warmup()
-        print("[web] phone detector ready", flush=True)
-    except Exception as exc:
-        print(f"[web] phone detector disabled: {exc}", file=sys.stderr, flush=True)
-
-    face_engine = None
-    try:
-        face_engine = FaceEngine(
-            model_path=inference_cfg.get("face_task", "models/face_landmarker.task")
-        )
-        print("[web] face landmarks ready", flush=True)
-    except Exception as exc:
-        print(f"[web] face landmarks disabled: {exc}", file=sys.stderr, flush=True)
-
-    return PipelineEngine(
-        pose,
-        phone_engine,
-        face_engine,
-        detect_every_n=max(1, int(inference_cfg.get("detect_every_n", 2))),
-        face_hz=float(inference_cfg.get("face_hz", 15)),
-        max_face_tracks=int(inference_cfg.get("max_face_tracks", 2)),
-        kpt_conf=float((config.get("thresholds", {}) or {}).get("kpt_conf", kpt_conf)),
-    )
 
 
 def get_pipeline(state: AppState) -> Any:
@@ -454,6 +395,14 @@ def create_app(
     except Exception as exc:
         print(f"[analysis] could not restore jobs from database: {exc}", file=sys.stderr, flush=True)
 
+    # Uploads left by a crash or restart. A day old, so no running job owns them.
+    for leftover in (Path(tempfile.gettempdir()) / "lcv-analysis").glob("*"):
+        try:
+            if time.time() - leftover.stat().st_mtime > 24 * 3600:
+                leftover.unlink()
+        except OSError:
+            pass
+
     app = FastAPI(title="LiveComputerVision Web")
     app.state.lcv = state
 
@@ -462,7 +411,22 @@ def create_app(
     # so these responses still carry CORS headers.
     @app.middleware("http")
     async def guard_upload(request: Request, call_next):
-        limits = {"/api/analysis": state.analysis_max_bytes, "/api/seats/detect": MAX_FRAME_BYTES}
+        # With SameSite=None any site can make the browser post a form as the
+        # owner, so require our own host or a configured frontend origin.
+        origin = request.headers.get("origin")
+        if (
+            state.cookie_samesite == "none"
+            and request.method == "POST"
+            and origin
+            and origin not in state.cors_origins
+            and urlparse(origin).netloc != request.headers.get("host")
+        ):
+            return JSONResponse({"detail": "origin not allowed"}, status_code=403)
+        limits = {
+            "/api/analysis": state.analysis_max_bytes,
+            "/api/seats/detect": MAX_FRAME_BYTES,
+            "/api/feedback/live": MAX_FRAME_BYTES,
+        }
         if request.method == "POST" and request.url.path in limits:
             token = request.cookies.get(COOKIE_NAME, "")
             if await asyncio.to_thread(auth.user_for_token, token) is None:
@@ -678,11 +642,36 @@ def create_app(
         return {"frame": feedback.save(state.owner_output_dir / "feedback", "live", entry, frame)}
 
     def _live_events(user: User, limit: int) -> list[dict]:
-        if state.database_url:
+        """Database rows plus any the logger had to keep in local files."""
+        if not state.database_url:
+            return _file_events(limit)
+        local = _file_events(limit)
+        try:
+            stored = _events_from_database(user, limit)
+        except Exception as exc:
+            print(f"[web] events DB read failed: {exc}", file=sys.stderr, flush=True)
+            if local:
+                return local
+            # Not an empty list: that reads as "nothing happened".
+            raise HTTPException(status_code=502, detail="could not read the event log from the database") from None
+
+        def key(row: dict) -> tuple:
+            return tuple(str(row.get(f) or "") for f in ("snapshot_path", "clip_path", "track_id", "behavior"))
+
+        known = {key(row) for row in stored}
+        local = [r for r in local if not (key(r)[0] or key(r)[1]) or key(r) not in known]
+        if not local:
+            return stored
+
+        def when(row: dict) -> float:
             try:
-                return _events_from_database(user, limit)
-            except Exception as exc:
-                print(f"[web] events DB read failed, falling back to files: {exc}", file=sys.stderr, flush=True)
+                return datetime.fromisoformat(str(row.get("timestamp"))).timestamp()
+            except ValueError:
+                return 0.0
+
+        return sorted(stored + local, key=when, reverse=True)[:limit]
+
+    def _file_events(limit: int) -> list[dict]:
         jsonl_path = state.owner_output_dir / "events.jsonl"
         events: list[dict] = []
         if jsonl_path.exists():
@@ -702,6 +691,17 @@ def create_app(
                 row["clip_url"] = _file_url(str(row.get("clip_path", "")))
                 events.append(row)
         return events
+
+    def delete_cloud(storage_keys: list[str]) -> None:
+        """Delete from Storage, or 502: dropping the record of a file that is
+        still in the cloud would leave no way to remove it."""
+        if not (storage_keys and state.supabase_url and state.service_role_key):
+            return
+        uploader = SupabaseStorageUploader(
+            state.supabase_url, state.service_role_key, state.storage_bucket
+        )
+        if not uploader.delete_objects(storage_keys):
+            raise HTTPException(status_code=502, detail="could not delete from cloud storage; nothing removed")
 
     @app.delete("/api/events")
     def clear_events(request: Request) -> dict:
@@ -752,12 +752,16 @@ def create_app(
                                     storage_keys.append(str(snap_key))
                                 if clip_key:
                                     storage_keys.append(str(clip_key))
+                            # Before the rows go: a failure rolls back, so they can be retried.
+                            delete_cloud(storage_keys)
                             cur.execute(
                                 "DELETE FROM events WHERE user_id = "
                                 "(SELECT id FROM users WHERE username = %s) "
                                 "AND COALESCE(source, 'live') <> 'upload'",
                                 (user.username,),
                             )
+            except HTTPException:
+                raise
             except Exception as exc:
                 print(f"[web] events DB clear failed: {exc}", file=sys.stderr, flush=True)
                 raise HTTPException(status_code=502, detail="database clear failed; log kept")
@@ -775,11 +779,6 @@ def create_app(
                     csv.DictWriter(handle, fieldnames=CSV_FIELDS).writeheader()
 
         deleted_files = _delete_local(local_targets, owner_dir)
-
-        if storage_keys and state.supabase_url and state.service_role_key:
-            SupabaseStorageUploader(
-                state.supabase_url, state.service_role_key, state.storage_bucket
-            ).delete_objects(storage_keys)
         return {
             "ok": True,
             "deleted_local_files": deleted_files,
@@ -853,6 +852,57 @@ def create_app(
                             print(f"[web] csv rewrite after delete failed: {exc}", file=sys.stderr, flush=True)
                         break
 
+        def release_media(own: tuple[str, str, str, str], db_id: str = "") -> None:
+            """Call before this event's record is removed. Simultaneous alerts
+            share snapshots/clips, so keep whatever another row still points to;
+            the rest leaves the cloud now (502 keeps the record for a retry)."""
+            kept_paths: list[str] = []
+            kept_keys: set[str] = set()
+            skipped = False
+            jsonl_path = owner_dir / "events.jsonl"
+            if jsonl_path.is_file():
+                for line in jsonl_path.read_text(encoding="utf-8").splitlines():
+                    try:
+                        row = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(row, dict):
+                        continue
+                    fields = ("snapshot_path", "clip_path", "track_id", "behavior")
+                    if not skipped and tuple(str(row.get(f, "")) for f in fields) == own:
+                        skipped = True  # this event's own log line
+                        continue
+                    kept_paths += [row.get("snapshot_path", ""), row.get("clip_path", "")]
+            if state.database_url:
+                try:
+                    import psycopg
+
+                    with closing(psycopg.connect(state.database_url)) as conn:
+                        with conn.cursor() as cur:
+                            cur.execute(
+                                "SELECT snapshot_path, clip_path, "
+                                "snapshot_storage_path, clip_storage_path "
+                                "FROM events e JOIN users u ON u.id = e.user_id "
+                                "WHERE u.username = %s AND e.id::text <> %s "
+                                "AND COALESCE(e.source, 'live') <> 'upload'",
+                                (user.username, db_id),
+                            )
+                            for snap, clip, snap_key, clip_key in cur.fetchall():
+                                kept_paths += [snap, clip]
+                                kept_keys.update(str(k) for k in (snap_key, clip_key) if k)
+                except Exception as exc:
+                    # Cannot tell what is shared: an orphan file beats a lost one.
+                    print(f"[web] shared-media check failed, keeping files: {exc}", file=sys.stderr, flush=True)
+                    local_targets.clear()
+                    storage_keys.clear()
+            kept_targets: list[Path] = []
+            for raw in kept_paths:
+                if raw:
+                    _collect_local_target(raw, owner_dir, kept_targets)
+                    kept_keys.add(storage_key_for_local_path(str(raw), owner_dir.name or "owner"))
+            local_targets[:] = [t for t in local_targets if t not in kept_targets]
+            delete_cloud([k for k in storage_keys if k not in kept_keys])
+
         deleted = False
         if state.database_url:
             try:
@@ -878,23 +928,27 @@ def create_app(
                                 )
                                 db_row = cur.fetchone()
                                 if db_row is not None:
+                                    track_id, behavior, snap_path, clip_path, snap_key, clip_key = db_row
+                                    collect_local(snap_path)
+                                    collect_local(clip_path)
+                                    storage_keys.extend(str(k) for k in (snap_key, clip_key) if k)
+                                    release_media(
+                                        (str(snap_path or ""), str(clip_path or ""), str(track_id), str(behavior or "")),
+                                        event_id,
+                                    )
                                     cur.execute(
                                         "DELETE FROM events WHERE id = %s AND user_id = "
                                         "(SELECT id FROM users WHERE username = %s) "
                                         "AND COALESCE(source, 'live') <> 'upload'",
                                         (event_id, user.username),
                                     )
+                except HTTPException:
+                    raise
                 except Exception as exc:
                     print(f"[web] events DB delete failed: {exc}", file=sys.stderr, flush=True)
                     raise HTTPException(status_code=502, detail="database delete failed; log kept")
                 if db_row is not None:
-                    track_id, behavior, snap_path, clip_path, snap_key, clip_key = db_row
-                    collect_local(snap_path)
-                    collect_local(clip_path)
-                    if snap_key:
-                        storage_keys.append(str(snap_key))
-                    if clip_key:
-                        storage_keys.append(str(clip_key))
+                    track_id, behavior, snap_path, clip_path = db_row[:4]
                     with LOG_FILE_LOCK:
                         remove_local_entries(str(snap_path or ""), str(clip_path or ""), track_id, str(behavior or ""))
                     deleted = True
@@ -925,60 +979,16 @@ def create_app(
                         storage_keys.append(
                             storage_key_for_local_path(raw, owner_dir.name or "owner")
                         )
+            release_media(
+                (snap_path, clip_path, str(matched.get("track_id", "")), str(matched.get("behavior", "")))
+            )
             with LOG_FILE_LOCK:
                 remove_local_entries(
                     snap_path, clip_path, matched.get("track_id", 0), str(matched.get("behavior", ""))
                 )
             deleted = True
 
-        # Simultaneous alerts share snapshots/clips: keep whatever another row
-        # still points to.
-        kept_paths: list[str] = []
-        kept_keys: set[str] = set()
-        jsonl_path = owner_dir / "events.jsonl"
-        if jsonl_path.is_file():
-            for line in jsonl_path.read_text(encoding="utf-8").splitlines():
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(row, dict):
-                    kept_paths += [row.get("snapshot_path", ""), row.get("clip_path", "")]
-        if state.database_url:
-            try:
-                import psycopg
-
-                with closing(psycopg.connect(state.database_url)) as conn:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "SELECT snapshot_path, clip_path, "
-                            "snapshot_storage_path, clip_storage_path "
-                            "FROM events e JOIN users u ON u.id = e.user_id "
-                            "WHERE u.username = %s "
-                            "AND COALESCE(e.source, 'live') <> 'upload'",
-                            (user.username,),
-                        )
-                        for snap, clip, snap_key, clip_key in cur.fetchall():
-                            kept_paths += [snap, clip]
-                            kept_keys.update(str(k) for k in (snap_key, clip_key) if k)
-            except Exception as exc:
-                # Cannot tell what is shared: an orphan file beats a lost one.
-                print(f"[web] shared-media check failed, keeping files: {exc}", file=sys.stderr, flush=True)
-                local_targets.clear()
-                storage_keys.clear()
-        kept_targets: list[Path] = []
-        for raw in kept_paths:
-            if raw:
-                _collect_local_target(raw, owner_dir, kept_targets)
-                kept_keys.add(storage_key_for_local_path(str(raw), owner_dir.name or "owner"))
-        local_targets = [t for t in local_targets if t not in kept_targets]
-        storage_keys = [k for k in storage_keys if k not in kept_keys]
-
         deleted_files = _delete_local(local_targets, owner_dir)
-        if storage_keys and state.supabase_url and state.service_role_key:
-            SupabaseStorageUploader(
-                state.supabase_url, state.service_role_key, state.storage_bucket
-            ).delete_objects(storage_keys)
         return {"ok": True, "id": event_id, "deleted_local_files": deleted_files}
 
     # Plain `def`: FastAPI runs it in a worker thread, so the file write, video
@@ -997,20 +1007,21 @@ def create_app(
             raise HTTPException(status_code=415, detail="unsupported video type")
         try:
             seat_list = parse_seats(json.loads(seats)) if seats else []
-        except ValueError as exc:  # includes bad JSON
+        except (ValueError, RecursionError) as exc:  # includes bad or deeply nested JSON
             raise HTTPException(status_code=422, detail=f"invalid seats: {exc}") from None
         if state.analysis_max_queued > 0 and state.job_queue.qsize() >= state.analysis_max_queued:
             raise HTTPException(status_code=429, detail="analysis queue is full; try again later")
         # Analysis blocks the live stream's inference worker, so the public
         # account may hold only one job at a time.
-        if user.role != "owner":
-            with state.jobs_lock:
-                busy = any(
-                    j["username"] == user.username and j["status"] in ("queued", "processing")
-                    for j in state.jobs.values()
-                )
-            if busy:
+        def refuse_if_busy() -> None:  # call with jobs_lock held
+            if user.role != "owner" and any(
+                j["username"] == user.username and j["status"] in ("queued", "processing")
+                for j in state.jobs.values()
+            ):
                 raise HTTPException(status_code=429, detail="one analysis at a time for this account")
+
+        with state.jobs_lock:
+            refuse_if_busy()  # early, before the file is saved
         job_id = str(uuid.uuid4())
         temp_dir = Path(tempfile.gettempdir()) / "lcv-analysis"
         temp_dir.mkdir(parents=True, exist_ok=True)
@@ -1065,6 +1076,12 @@ def create_app(
             "_keep_source": user.role == "owner",
         }
         with state.jobs_lock:
+            # Again, in the same step as adding: parallel uploads all pass the early check.
+            try:
+                refuse_if_busy()
+            except HTTPException:
+                temp_path.unlink(missing_ok=True)
+                raise
             state.jobs[job_id] = job
         try:
             _db_create_job(state, job)
@@ -1077,7 +1094,11 @@ def create_app(
     @app.post("/api/seats/detect")
     def detect_seats(request: Request, file: UploadFile = File(...)) -> dict:
         """Find seat boxes (people + empty chairs) in one JPEG frame. Nothing is stored."""
-        current_user(request)
+        user = current_user(request)
+        if user.role != "owner":  # the public account shares the GPU
+            if time.monotonic() - state.detected_at.get(user.username, float("-inf")) < 3.0:
+                raise HTTPException(status_code=429, detail="wait a few seconds before detecting again")
+            state.detected_at[user.username] = time.monotonic()
         try:
             data = file.file.read(MAX_FRAME_BYTES + 1)
         finally:
@@ -1173,7 +1194,8 @@ def create_app(
                 raise HTTPException(status_code=404, detail="job not found")
             if job["status"] in ("queued", "processing"):
                 raise HTTPException(status_code=409, detail="cancel the analysis before deleting it")
-            storage_keys = [k for k in (job.get("output_storage_path"), job.get("storage_path")) if k]
+            outputs = (job.get("output_storage_path"), job.get("storage_path"))
+        delete_cloud([k for k in outputs if k and not k.startswith(LOCAL_OUTPUT)])
         if state.database_url:
             try:
                 _db_delete_job_events(state, job_id, user.username)
@@ -1182,13 +1204,7 @@ def create_app(
                 # Keep the job listed so the user can retry; nothing half-deleted is hidden.
                 print(f"[analysis] delete failed for {job_id}: {exc}", file=sys.stderr, flush=True)
                 raise HTTPException(status_code=502, detail="could not delete from the database") from None
-        if storage_keys and state.supabase_url and state.service_role_key:
-            try:
-                SupabaseStorageUploader(
-                    state.supabase_url, state.service_role_key, state.storage_bucket
-                ).delete_objects(storage_keys)
-            except Exception as exc:
-                print(f"[analysis] storage cleanup failed for {job_id}: {exc}", file=sys.stderr, flush=True)
+        local_output_path(state.owner_output_dir, job_id).unlink(missing_ok=True)
         # Saved feedback frames stay: they are the training data.
         feedback.delete_source(state.owner_output_dir / "feedback", job_id)
         with state.jobs_lock:
@@ -1204,6 +1220,16 @@ def create_app(
             username = job["username"] if job else None
         if job is None or username != user.username:
             raise HTTPException(status_code=404, detail="job not found")
+        if storage_path.startswith(LOCAL_OUTPUT):
+            local = local_output_path(state.owner_output_dir, job_id)
+            if not local.is_file():
+                raise HTTPException(status_code=404, detail="video file is missing on the server")
+            name = f"{Path(job.get('filename') or 'video').stem}-annotated.mp4"
+            if request.query_params.get("stream") == "1":
+                streamed = _transcode_response(str(local), name)
+                if streamed is not None:
+                    return streamed
+            return _playback_file(local, name)
         if not storage_path or not (state.supabase_url and state.service_role_key):
             raise HTTPException(
                 status_code=404, detail="annotated output video is not available for this job"
@@ -1273,7 +1299,7 @@ def create_app(
             await websocket.close(code=4403)
             return
         token = websocket.cookies.get(COOKIE_NAME, "")
-        user = auth.user_for_token(token)
+        user = await asyncio.to_thread(auth.user_for_token, token)
         if user is None:
             await websocket.close(code=4401)
             return
@@ -1315,12 +1341,7 @@ def create_app(
                         break
                     if message.get("type") == "websocket.disconnect":
                         break
-                    if message.get("text"):
-                        _apply_control_message(service, message["text"])
-                        continue
-                    data = message.get("bytes")
-                    if not data or len(data) > MAX_FRAME_BYTES:
-                        continue
+                    # Before any message type: text alone must not keep the slot.
                     if (
                         user.role != "owner"
                         and state.showcase_max_s > 0
@@ -1328,6 +1349,12 @@ def create_app(
                     ):
                         expired = True
                         break
+                    if message.get("text"):
+                        _apply_control_message(service, message["text"])
+                        continue
+                    data = message.get("bytes")
+                    if not data or len(data) > MAX_FRAME_BYTES:
+                        continue
                     frame = await asyncio.to_thread(decode_jpeg, data)
                     if frame is None:
                         continue

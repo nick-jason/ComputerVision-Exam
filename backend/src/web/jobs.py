@@ -6,6 +6,7 @@ pipeline and is only called when no dedicated analysis pipeline was injected.
 
 from __future__ import annotations
 
+import shutil
 import sys
 import threading
 from contextlib import closing
@@ -21,6 +22,14 @@ from .storage import SupabaseStorageUploader
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+# output_storage_path value for an annotated video that stayed on this PC.
+LOCAL_OUTPUT = "local:"
+
+
+def local_output_path(root: Path, job_id: str) -> Path:
+    return root / "outputs" / f"{job_id}.mp4"
 
 
 def _db_create_job(state: Any, job: dict) -> None:
@@ -92,10 +101,11 @@ def _db_delete_job(state: Any, job_id: str, username: str) -> None:
 
 
 def _restore_analysis_jobs(state: Any) -> None:
-    """Repopulate finished analysis jobs (plus their events) from Postgres.
+    """Repopulate analysis jobs (plus their events) from Postgres.
 
-    Jobs left queued/processing by a previous process are skipped: their
-    temp upload and worker are gone, so they could never finish.
+    Jobs left queued/processing by a previous process can never finish (the
+    worker is gone), so they are listed as failed. The database is not
+    rewritten: another server on the same database may still be running them.
     """
     if not state.database_url:
         return
@@ -114,7 +124,6 @@ def _restore_analysis_jobs(state: Any) -> None:
                            j.output_storage_path, j.created_at, j.started_at,
                            j.finished_at
                     FROM analysis_jobs j JOIN users u ON u.id = j.user_id
-                    WHERE j.status IN ('done', 'failed', 'cancelled')
                     ORDER BY j.created_at DESC
                     """
                 )
@@ -151,16 +160,17 @@ def _restore_analysis_jobs(state: Any) -> None:
 
     restored: dict[str, dict] = {}
     for r in job_rows:
-        if r[3] not in ("done", "failed", "cancelled"):
-            continue
+        status, error = str(r[3]), str(r[5] or "")
+        if status not in ("done", "failed", "cancelled"):
+            status, error = "failed", "Interrupted by a server restart. Upload the video again."
         job_id = str(r[0])
         restored[job_id] = {
             "id": job_id,
             "username": str(r[1]),
             "filename": str(r[2] or ""),
-            "status": str(r[3]),
+            "status": status,
             "progress": int(r[4] or 0),
-            "error": str(r[5] or ""),
+            "error": error,
             "summary": r[6],
             "storage_path": str(r[7] or ""),
             "output_storage_path": str(r[8] or ""),
@@ -273,8 +283,17 @@ def _run_analysis_job(state: Any, job: dict, load_pipeline: Callable[[], Any]) -
             if uploader.upload_file(output_path, output_storage_path):
                 update(output_storage_path=output_storage_path)
             else:
-                print(f"[analysis] annotated output not retained (upload failed): {output_storage_path}", file=sys.stderr, flush=True)
-                output_storage_path = ""
+                # The only copy: keep it here instead of deleting it with the staging files.
+                print(f"[analysis] upload failed, keeping the annotated video locally: {output_storage_path}", file=sys.stderr, flush=True)
+                kept = local_output_path(state.owner_output_dir, job["id"])
+                try:
+                    kept.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(output_path), str(kept))
+                    output_storage_path = LOCAL_OUTPUT + job["id"]
+                    update(output_storage_path=output_storage_path)
+                except OSError as exc:
+                    print(f"[analysis] annotated video not kept: {exc}", file=sys.stderr, flush=True)
+                    output_storage_path = ""
             if job.get("_cancel_requested"):
                 raise AnalysisCancelled("cancelled by user")
         if job.get("_keep_source"):
@@ -291,7 +310,10 @@ def _run_analysis_job(state: Any, job: dict, load_pipeline: Callable[[], Any]) -
             _db_delete_job_events(state, job["id"], job["username"])
         except Exception as exc:
             print(f"[analysis] job-event cleanup failed: {exc}", file=sys.stderr, flush=True)
-        if output_storage_path and uploader is not None:
+        if output_storage_path.startswith(LOCAL_OUTPUT):
+            local_output_path(state.owner_output_dir, job["id"]).unlink(missing_ok=True)
+            update(output_storage_path="")
+        elif output_storage_path and uploader is not None:
             try:
                 uploader.delete_objects([output_storage_path])
             except Exception as exc:

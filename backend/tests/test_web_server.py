@@ -208,6 +208,58 @@ class TestEventsApi(unittest.TestCase):
             self.assertEqual(client.post("/api/analysis", files=files).status_code, 401)
             client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
             self.assertEqual(client.post("/api/analysis", files=files).status_code, 413)
+            big = {"file": ("frame.jpg", b"0" * 4_100_000, "image/jpeg")}
+            client.post("/api/logout")
+            self.assertEqual(client.post("/api/feedback/live", files=big).status_code, 401)
+
+    def _use_storage(self):
+        state = self.app.state.lcv
+        state.supabase_url, state.service_role_key = "https://proj.supabase.co", "k"
+
+    def test_delete_keeps_the_record_when_cloud_delete_fails(self):
+        self._use_storage()
+        refused = mock.patch("server.SupabaseStorageUploader.delete_objects", return_value=False)
+        with refused, TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            event_id = client.get("/api/events").json()["events"][0]["id"]
+            self.assertEqual(client.request("DELETE", f"/api/events/{event_id}").status_code, 502)
+            self.assertEqual(len(client.get("/api/events").json()["events"]), 1)
+            self.assertTrue((self.owner_dir / "snapshots" / "a.jpg").exists())
+
+    def test_analysis_delete_keeps_the_job_when_cloud_delete_fails(self):
+        self._use_storage()
+        state = self.app.state.lcv
+        state.jobs["j1"] = {
+            "id": "j1", "username": "owner", "status": "done",
+            "output_storage_path": "owner/outputs/j1/a-annotated.mp4",
+        }
+        refused = mock.patch("server.SupabaseStorageUploader.delete_objects", return_value=False)
+        with refused, TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            self.assertEqual(client.request("DELETE", "/api/analysis/j1").status_code, 502)
+            self.assertIn("j1", state.jobs)
+
+    def test_cross_site_post_refused_with_samesite_none(self):
+        with mock.patch.dict(os.environ, {"LCV_COOKIE_SAMESITE": "none"}):
+            app = create_app(self.app.state.lcv.config, self.app.state.lcv.auth)
+        with TestClient(app, base_url="https://testserver") as client:
+            login = {"username": "owner", "password": "owner-pass"}
+            evil = client.post("/api/login", json=login, headers={"origin": "https://evil.example"})
+            self.assertEqual(evil.status_code, 403)
+            own = client.post("/api/login", json=login, headers={"origin": "https://testserver"})
+            self.assertEqual(own.status_code, 200)
+
+    def test_video_stays_playable_when_upload_fails(self):
+        self._use_storage()
+        failed = mock.patch("server.SupabaseStorageUploader.upload_file", return_value=False)
+        with failed, TestClient(self.app) as client:
+            client.post("/api/login", json={"username": "owner", "password": "owner-pass"})
+            job = self._upload_and_wait(client)
+            self.assertEqual(job["status"], "done", job.get("error"))
+            url = f"/api/analysis/{job['id']}/video"
+            self.assertEqual(client.get(url).status_code, 200)
+            self.assertEqual(client.request("DELETE", f"/api/analysis/{job['id']}").status_code, 200)
+            self.assertFalse((self.owner_dir / "outputs" / f"{job['id']}.mp4").exists())
 
     def test_detect_seats(self):
         image = {"file": ("frame.jpg", _jpeg(), "image/jpeg")}
@@ -490,6 +542,8 @@ class _FakeCursor:
                     "",
                     "",
                     "",
+                    0,  # suspicious_score
+                    None,  # meta
                 )
             ]
         return []
@@ -694,7 +748,7 @@ class TestAnalysisRestore(unittest.TestCase):
             self.assertEqual(login.status_code, 200)
 
             jobs = client.get("/api/analysis").json()["jobs"]
-            self.assertEqual([j["id"] for j in jobs], [self.DONE_ID])
+            self.assertEqual([j["id"] for j in jobs], [self.STALE_ID, self.DONE_ID])
 
             detail_resp = client.get(f"/api/analysis/{self.DONE_ID}")
             self.assertEqual(detail_resp.status_code, 200, detail_resp.text)
@@ -708,8 +762,10 @@ class TestAnalysisRestore(unittest.TestCase):
             self.assertEqual(event["track_id"], 1)
             self.assertTrue(event["timestamp"].startswith("2026-12-09T11:00:00"))
 
-            # Stale in-progress rows from a crashed run are not restored.
-            self.assertEqual(client.get(f"/api/analysis/{self.STALE_ID}").status_code, 404)
+            # A job a crashed run left in progress is listed as failed, not lost.
+            stale = client.get(f"/api/analysis/{self.STALE_ID}").json()
+            self.assertEqual(stale["status"], "failed")
+            self.assertIn("restart", stale["error"])
 
 
 class TestTranscodeCommand(unittest.TestCase):

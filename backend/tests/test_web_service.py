@@ -6,6 +6,7 @@ Run: python -m unittest discover -s tests -v
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import cv2
 import numpy as np
@@ -125,6 +126,36 @@ class TestFrameService(unittest.TestCase):
         self.assertEqual(payload["seq"], second.seq)
         self.assertEqual(len(payload["people"]), 1)
         self.assertEqual(payload["dropped"], 0)
+
+    def test_records_the_analyzed_frame_not_the_newest(self):
+        analyzed = np.full_like(self.frame, 7)
+        service = FrameService(FakeAsyncPipeline(), thresholds={}, record_enabled=False)
+        service.record_enabled = True
+        recorded = []
+        service._record = lambda detections, frame, *rest: recorded.append(frame)
+        service.submit(analyzed, now_perf=100.0)
+        result = service.poll_result(-1)
+        result.frame = analyzed
+        service.submit(self.frame, now_perf=100.1)  # a newer frame arrives meanwhile
+        service.apply_result(result)
+        self.assertIs(recorded[0], analyzed)
+
+    def test_faint_phone_box_does_not_count_as_use(self):
+        from app import _apply_pipeline_result
+        from src.models import DetectionBox
+        from src.tracking import TrackManager
+
+        result = FakePipeline().process_frame(1, self.frame, submitted_at=1.0)
+        result.detector_ran = True
+        box = np.array([140, 80, 160, 100], dtype=np.float32)
+        # Any box that gets through counts as near: only the confidence filter decides.
+        near = mock.patch("app.phone_near_person", lambda kp, bbox, boxes, **kw: (bool(boxes), 0.0))
+        with near:
+            for conf, expected in ((0.2, False), (0.5, True)):
+                tracks = TrackManager()
+                result.phones = [DetectionBox(bbox=box, conf=conf, label="cell phone", class_id=67)]
+                _apply_pipeline_result(tracks, result, {"phone_use_conf": 0.35}, 0.5)
+                self.assertEqual(tracks.get(7).phone_samples[-1].near, expected)
 
     def test_showcase_mode_persists_nothing(self):
         # record_enabled=False (showcase): recorder/logger stay inert and

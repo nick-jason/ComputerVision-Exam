@@ -372,6 +372,20 @@ class TestRecorder(unittest.TestCase):
             self.assertTrue(recorder.stop())
 
 
+    def test_snapshot_not_shared_across_people_and_pending_clips_listed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder = Recorder(output_dir=tmp, post_roll_s=1.0, snapshot_coalesce_s=2.0)
+            frame = np.zeros((64, 64, 3), dtype=np.uint8)
+            mine = recorder.save_snapshot(frame, "phone_use", 1, BASE_WALL, start_perf=3.0)
+            theirs = recorder.save_snapshot(frame, "phone_use", 2, BASE_WALL, start_perf=3.1)
+            self.assertNotEqual(mine, theirs)
+            recorder.add_frame(frame, 3.0)
+            clip = recorder.start_clip("phone_use", 1, 3.0, BASE_WALL)
+            self.assertEqual(recorder.pending_clips(), {clip})
+            recorder.add_frame(frame, 4.5)  # past the post-roll: its log row may be written
+            self.assertEqual(recorder.pending_clips(), set())
+            recorder.stop()
+
     def test_clip_never_exceeds_max_length(self):
         with tempfile.TemporaryDirectory() as tmp:
             recorder = Recorder(

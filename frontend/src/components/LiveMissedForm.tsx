@@ -28,6 +28,9 @@ export function LiveMissedForm({ videoRef }: { videoRef: RefObject<HTMLVideoElem
     }
     try {
       await sendLiveMissed(blob, note);
+      // The next report needs its own picture: drop this one and make the box refocus.
+      frame.current = null;
+      (document.activeElement as HTMLElement | null)?.blur();
       setNote("");
       setMessage("Feedback saved.");
     } catch (err) {
