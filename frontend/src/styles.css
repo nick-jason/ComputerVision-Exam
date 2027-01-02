@@ -1278,20 +1278,34 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 button.logs-tab,
 button.logs-tab:hover:not(:disabled),
 button.logs-tab:active:not(:disabled) {
+  position: relative;
   min-height: 44px;
   margin-bottom: -1px;
   padding: 8px 14px;
   border: 0;
-  border-bottom: 3px solid transparent;
   border-radius: 0;
   background: none;
   color: var(--muted);
   box-shadow: none;
   transform: none;
 }
+/* Underline: accent = the open tab, secondary (30%) colour = the tab under the pointer. */
+button.logs-tab::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 3px;
+  border-radius: 3px;
+  background: var(--panel);
+  opacity: 0;
+  transition: opacity var(--dur) var(--ease);
+}
+:root[data-theme="dark"] button.logs-tab::after { background: var(--border-strong); } /* --panel is too faint on navy */
 button.logs-tab:hover:not(:disabled) { color: var(--text); }
+button.logs-tab:hover:not(:disabled)::after { opacity: 1; }
 button.logs-tab[aria-selected="true"],
-button.logs-tab[aria-selected="true"]:hover:not(:disabled) { color: var(--text); border-bottom-color: var(--accent-fill); }
+button.logs-tab[aria-selected="true"]:hover:not(:disabled) { color: var(--text); }
+:root button.logs-tab[aria-selected="true"]::after { background: var(--accent-fill); opacity: 1; }
 button.logs-tab:focus-visible { outline-offset: -2px; border-radius: 8px; }
 .logs-tab-count {
   min-width: 24px;
@@ -1302,7 +1316,6 @@ button.logs-tab:focus-visible { outline-offset: -2px; border-radius: 8px; }
   font-size: var(--fs-4);
   font-variant-numeric: tabular-nums;
 }
-.logs-tab[aria-selected="true"] .logs-tab-count { background: var(--accent-fill); color: var(--on-accent); }
 /* Fill the viewport below the header, tabs and above the pagination: one scroll area, not two. */
 .logs-page > [role="tabpanel"] .log-table-wrap { max-height: max(320px, calc(100dvh - var(--header-h) - 266px)); }
 @media (max-width: 600px) {
@@ -1603,6 +1616,10 @@ button.event-icon-btn.row-delete.tone:not(:disabled):hover { border-color: var(-
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
+.th-info { display: inline-flex; align-items: center; gap: 5px; }
+button.info-tip, button.info-tip:hover:not(:disabled), button.info-tip:active:not(:disabled) { width: 22px; height: 22px; min-height: 0; margin: -4px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); box-shadow: none; transform: none; cursor: help; }
+button.info-tip:hover:not(:disabled), button.info-tip:focus-visible { color: var(--text); }
+button.info-tip:hover:not(:disabled) .icon { transform: none; }
 /* Behavior column header doubles as a filter dropdown */
 /* Header filter trigger: looks like a plain column title + chevron, no box,
    so it lines up with the other headers; the menu simply overlays the table. */
@@ -1648,7 +1665,7 @@ button.event-icon-btn.row-delete.tone:not(:disabled):hover { border-color: var(-
   position: fixed;
   z-index: 50;
   width: 240px;
-  max-height: min(360px, 60vh);
+  max-height: min(360px, 60vh, var(--menu-room, 100vh)); /* --menu-room: space left in the window, set by useHeaderPopover */
   overflow-y: auto;
   padding: 6px;
   border: 1px solid var(--border);
@@ -1708,7 +1725,14 @@ button.event-icon-btn.row-delete.tone:not(:disabled):hover { border-color: var(-
 .hf-option.is-selected .hf-count { background: var(--accent-soft); color: var(--accent); }
 /* Time filter menu */
 .log-table button.hf-trigger .hf-sort-hint { font-size: 0.95em; line-height: 1; }
-.tf-menu { width: 300px; max-height: min(560px, 80vh); }
+.tf-menu { display: grid; grid-template-columns: 230px 300px; width: max-content; max-width: calc(100vw - 16px); max-height: min(600px, var(--menu-room, 100vh)); }
+.tf-col { min-width: 0; }
+.tf-col + .tf-col { margin-left: 6px; padding-left: 6px; border-left: 1px solid var(--border); }
+.tf-custom { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 6px; }
+@media (max-width: 600px) {
+  .tf-menu { grid-template-columns: minmax(0, 1fr); width: 316px; }
+  .tf-col + .tf-col { margin: 6px 0 0; padding: 6px 0 0; border-left: 0; border-top: 1px solid var(--border); }
+}
 .tf-menu .hf-menu-title:not(:first-child) { margin-top: 6px; border-top: 1px solid var(--border); padding-top: 12px; }
 .tf-menu .hf-option.is-all { margin-bottom: 0; }
 .tf-menu .hf-option.is-all::after { display: none; }
@@ -1763,7 +1787,7 @@ button.event-icon-btn.row-delete.tone:not(:disabled):hover { border-color: var(-
 .tf-seg button.is-on,
 .tf-seg button.is-on:hover:not(:disabled) { background: var(--surface); color: var(--accent); box-shadow: 0 1px 2px rgba(36, 36, 36, 0.12); }
 
-.tf-custom { display: flex; flex-direction: column; gap: 8px; padding: 0 4px 4px; }
+.tf-custom { display: flex; flex-direction: column; gap: 8px; padding: 6px 4px 4px; }
 .tf-custom .hf-menu-title { margin-left: -4px; margin-right: -4px; }
 .tf-custom label { display: grid; grid-template-columns: 40px 1fr; align-items: center; gap: 8px; font-size: var(--fs-3-sm); font-weight: 600; color: var(--text-2); }
 .tf-custom input { min-width: 0; padding: 6px 8px; font-size: var(--fs-3); }
@@ -2035,8 +2059,13 @@ button.verdict-btn.tone[aria-pressed="true"]:not(:disabled) { border-color: var(
 .missed-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .missed-row input { flex: 1 1 200px; min-width: 0; }
 
-.confirm-form { display: flex; flex-direction: column; gap: 14px; }
-.confirm-form p { margin: 0; color: var(--text-2); }
+.viewer-card.confirm-card { max-width: 460px; padding: 32px 28px 28px; }
+.confirm-form { display: flex; flex-direction: column; align-items: center; gap: 12px; text-align: center; }
+.confirm-sign { width: 80px; height: 80px; margin-bottom: 8px; fill: none; stroke: #f0a04b; stroke-width: 4; stroke-linecap: round; }
+.confirm-sign path { stroke-width: 7; }
+.confirm-form h2 { margin: 0; font-size: 24px; line-height: 1.25; }
+.confirm-form p { max-width: 100%; margin: 0; color: var(--text-2); font-size: var(--fs-2-sm); overflow-wrap: anywhere; text-wrap: pretty; }
+.confirm-form p strong { color: var(--text); }
 .confirm-form input {
   padding: 10px 12px;
   border-radius: var(--r-sm);
@@ -2045,8 +2074,8 @@ button.verdict-btn.tone[aria-pressed="true"]:not(:disabled) { border-color: var(
   color: inherit;
   font-family: var(--mono);
 }
-.confirm-actions { justify-content: flex-end; }
-.viewer-card.narrow { max-width: 460px; }
+.confirm-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 10px; }
+.confirm-actions button { min-width: 104px; }
 
 .log-pagination {
   display: flex;
@@ -2290,7 +2319,8 @@ button.tone:not(.secondary-btn):not(.showcase-btn):not(.link-btn):not(.event-ico
   font-size: var(--fs-4);
   font-weight: 500;
   line-height: 1.125rem;
-  white-space: nowrap;
+  width: max-content;
+  white-space: pre-line;
   box-shadow: 0 4px 12px rgba(16, 24, 40, 0.18);
   pointer-events: none;
   visibility: hidden;

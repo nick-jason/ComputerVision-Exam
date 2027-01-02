@@ -3,6 +3,7 @@ import { fileUrl } from "../api";
 import type { EventVerdicts } from "../hooks/useEventVerdicts";
 import { useLogTable, type LogTableColumns } from "../hooks/useLogTable";
 import { behaviorLabel } from "../lib/behaviors";
+import { HIGH_SCORE } from "../lib/dashboard";
 import { clipOf, snapshotOf, type MediaItem } from "../lib/events";
 import { formatEventTime } from "../lib/format";
 import { who } from "../lib/seats";
@@ -12,10 +13,17 @@ import { ConfidenceMeter } from "./ConfidenceMeter";
 import { EventVerdict } from "./EventVerdict";
 import { HeaderFilter } from "./HeaderFilter";
 import { Icon } from "./Icon";
+import { InfoTip } from "./InfoTip";
 import { LogTime, NoMatchesRow, RowAction, SelectAllBox, SelectBox } from "./LogTableParts";
 import { Pagination } from "./Pagination";
 import { PersonCell } from "./PersonCell";
 import { TimeFilter } from "./TimeFilter";
+
+// What the backend stores: the person detector's confidence (evaluate_behaviors in app.py), or score / 100
+// for a "suspicious" event; and the highest suspicious score seen during the event.
+const CONFIDENCE_HELP = `Confidence (%): how sure the AI is that it sees a person there, not that the behavior is right. For events that are only "Suspicious", it is the score at the end of the event.
+
+Score (0–100): the highest suspicious score during the event. It rises while signs such as phone use or sleeping continue, and fades when they stop. A person is flagged as suspicious at ${HIGH_SCORE}.`;
 
 const COLUMNS: LogTableColumns<EventRow> = {
   timeOf: (row) => row.timestamp,
@@ -57,7 +65,12 @@ export function EventsTable({
               <th className="th-filter">
                 <TimeFilter label="Detected" {...table.timeFilter} />
               </th>
-              <th>Confidence</th>
+              <th>
+                <span className="th-info">
+                  Confidence
+                  <InfoTip label="About confidence and score" text={CONFIDENCE_HELP} />
+                </span>
+              </th>
               <th>Review</th>
               <th className="log-actions">Actions</th>
             </tr>

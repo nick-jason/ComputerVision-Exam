@@ -6,7 +6,8 @@ import { Icon } from "./Icon";
 const FOCUSABLE =
   "button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])";
 
-export function Modal({ title, onClose, children, narrow }: { title: string; onClose: () => void; children: ReactNode; narrow?: boolean }) {
+/** `alert`: small dialog without the title bar; the content shows its own title and ways to close. */
+export function Modal({ title, onClose, children, alert }: { title: string; onClose: () => void; children: ReactNode; alert?: boolean }) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const returnFocusRef = useRef<Element | null>(null);
 
@@ -57,18 +58,21 @@ export function Modal({ title, onClose, children, narrow }: { title: string; onC
     <div className="viewer-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
       <div
         ref={cardRef}
-        className={narrow ? "viewer-card narrow" : "viewer-card"}
-        role="dialog"
+        className={alert ? "viewer-card confirm-card" : "viewer-card"}
+        role={alert ? "alertdialog" : "dialog"}
         aria-modal="true"
         aria-label={title}
+        aria-describedby={alert ? "confirm-message" : undefined}
         tabIndex={-1}
       >
-        <div className="viewer-head">
-          <strong>{title}</strong>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close" title="Close">
-            <Icon name="x" />
-          </button>
-        </div>
+        {!alert && (
+          <div className="viewer-head">
+            <strong>{title}</strong>
+            <button type="button" className="icon-btn" onClick={onClose} aria-label="Close" title="Close">
+              <Icon name="x" />
+            </button>
+          </div>
+        )}
         {children}
       </div>
     </div>,
@@ -76,17 +80,19 @@ export function Modal({ title, onClose, children, narrow }: { title: string; onC
   );
 }
 
-/** Replacement for window.confirm; `requireText` forces typing a word (e.g. DELETE). */
+/** Replacement for window.confirm: warning sign, question, two buttons. Focus starts on the safe one.
+ *   `requireText` forces typing a word (e.g. DELETE). */
 export function ConfirmDialog(props: {
   title: string;
-  message: string;
+  message: ReactNode;
   confirmLabel: string;
+  cancelLabel?: string;
   requireText?: string;
   onConfirm: () => void;
   onClose: () => void;
 }) {
   return (
-    <Modal title={props.title} onClose={props.onClose} narrow>
+    <Modal title={props.title} onClose={props.onClose} alert>
       <form
         className="confirm-form"
         onSubmit={(e) => {
@@ -96,14 +102,21 @@ export function ConfirmDialog(props: {
           props.onConfirm();
         }}
       >
-        <p>{props.message}</p>
+        <svg className="confirm-sign" viewBox="0 0 88 88" aria-hidden="true">
+          <circle cx="44" cy="44" r="41" />
+          <path d="M44 23v27" />
+          <path d="M44 63.5h.01" />
+        </svg>
+        <h2>{props.title}</h2>
+        <p id="confirm-message">{props.message}</p>
         {props.requireText && (
           <input name="typed" autoFocus placeholder={`Type ${props.requireText}`} autoComplete="off" />
         )}
-        <div className="events-actions confirm-actions">
-          <button type="button" className="secondary-btn tone tone-slate" onClick={props.onClose}>Cancel</button>
-          <button type="submit" className="danger-btn">
-            <Icon name="trash" size={16} />
+        <div className="confirm-actions">
+          <button type="button" className="secondary-btn" onClick={props.onClose}>
+            {props.cancelLabel ?? "Cancel"}
+          </button>
+          <button type="submit" className="stop-btn">
             {props.confirmLabel}
           </button>
         </div>

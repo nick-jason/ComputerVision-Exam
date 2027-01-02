@@ -12,7 +12,7 @@ import { liveStateOf } from "./lib/liveState";
 import { pageFromHash, type Page } from "./lib/routes";
 import { useTheme } from "./lib/theme";
 import Analysis from "./pages/Analysis";
-import Dashboard from "./pages/Dashboard";
+import Dashboard from "./pages/Dashboard/Dashboard-Admin";
 import EventLog from "./pages/EventLog";
 import Live from "./pages/Live";
 import Login from "./pages/Login";

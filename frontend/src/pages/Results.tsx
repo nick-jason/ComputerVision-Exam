@@ -131,9 +131,10 @@ export default function Results() {
     <>
       {cancelTarget && (
         <ConfirmDialog
-          title="Cancel this analysis?"
-          message={`Processing of ${cancelTarget.filename} will stop and any partial results will be discarded.`}
-          confirmLabel="Cancel analysis"
+          title="Stop analysis?"
+          message={<>Are you sure you want to stop processing <strong>{cancelTarget.filename}</strong>? Any partial results will be discarded.</>}
+          confirmLabel="Yes, stop"
+          cancelLabel="Keep processing"
           onConfirm={() => {
             const job = cancelTarget;
             setCancelTarget(null);
@@ -145,11 +146,15 @@ export default function Results() {
       )}
       {deleteTarget && (
         <ConfirmDialog
-          title={deleteTarget.length === 1 ? "Delete this result?" : `Delete ${deleteTarget.length} results?`}
-          message={`${
-            deleteTarget.length === 1 ? deleteTarget[0].filename : `${deleteTarget.length} results`
-          }: the annotated video, the detections and their history will be permanently deleted. This cannot be undone.`}
-          confirmLabel="Delete permanently"
+          title={deleteTarget.length === 1 ? "Delete result?" : `Delete ${deleteTarget.length} results?`}
+          message={
+            <>
+              Are you sure you want to delete{" "}
+              <strong>{deleteTarget.length === 1 ? deleteTarget[0].filename : `${deleteTarget.length} results`}</strong>? The
+              annotated video, detections and history will also be deleted. This action cannot be undone.
+            </>
+          }
+          confirmLabel="Yes, delete"
           onConfirm={() => {
             const ids = deleteTarget.map((j) => j.id);
             setDeleteTarget(null);

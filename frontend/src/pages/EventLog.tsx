@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { deleteAnalysis, deleteEvent, fetchAnalysisJobs, fetchEvents } from "../api";
 import { EventsTable } from "../components/EventsTable";
 import { Icon } from "../components/Icon";
@@ -10,15 +10,13 @@ import type { EventVerdicts } from "../hooks/useEventVerdicts";
 import { useRowDeletion } from "../hooks/useRowDeletion";
 import { behaviorLabel } from "../lib/behaviors";
 import type { MediaItem } from "../lib/events";
-import { who } from "../lib/seats";
 import type { AnalysisJob, EventRow } from "../types";
 
 type LogTab = "events" | "videos";
 
 interface ConfirmRequest {
   title: string;
-  message: string;
-  confirmLabel: string;
+  message: ReactNode;
   run: () => void;
 }
 
@@ -98,18 +96,27 @@ export default function EventLog({
     const { id } = row;
     if (!id) return;
     setConfirm({
-      title: "Delete this event?",
-      message: `Permanently delete this ${behaviorLabel(row.behavior)} log (${who(row)})? Its snapshot/clip files will also be deleted. This cannot be undone.`,
-      confirmLabel: "Delete event",
+      title: "Delete event?",
+      message: (
+        <>
+          Are you sure you want to delete <strong>{behaviorLabel(row.behavior)}</strong> by{" "}
+          <strong>{row.meta?.seat ?? `Person #${row.track_id}`}</strong>? Its snapshot and clip will also be deleted. This
+          action cannot be undone.
+        </>
+      ),
       run: () => void eventRows.remove([id]),
     });
   }
 
   function confirmDeleteVideo(job: AnalysisJob): void {
     setConfirm({
-      title: "Delete this analyzed video?",
-      message: `${job.filename}: the annotated video, its results and its history events will be permanently deleted, also from Analysis Results. This cannot be undone.`,
-      confirmLabel: "Delete video",
+      title: "Delete video?",
+      message: (
+        <>
+          Are you sure you want to delete <strong>{job.filename}</strong>? Its results and events will also be deleted, here and
+          in Analysis Results. This action cannot be undone.
+        </>
+      ),
       run: () => void videoRows.remove([job.id]),
     });
   }
@@ -118,22 +125,25 @@ export default function EventLog({
     const { remove } = current;
     const ids = [...current.selected];
     const n = ids.length;
-    const text =
-      logTab === "events"
-        ? {
-            title: `Delete ${n} selected ${n === 1 ? "event" : "events"}?`,
-            message: `Permanently delete the ${n} selected event ${n === 1 ? "log" : "logs"}? Their snapshot/clip files will also be deleted. This cannot be undone.`,
-          }
-        : {
-            title: `Delete ${n} analyzed ${n === 1 ? "video" : "videos"}?`,
-            message: `Permanently delete the ${n} selected ${n === 1 ? "video" : "videos"}? Annotated videos, results and history events will be deleted, also from Analysis Results. This cannot be undone.`,
-          };
-    setConfirm({ ...text, confirmLabel: "Delete selected", run: () => void remove(ids) });
+    const noun = `${logTab === "events" ? "event" : "video"}${n === 1 ? "" : "s"}`;
+    setConfirm({
+      title: `Delete ${n} ${noun}?`,
+      message: (
+        <>
+          Are you sure you want to delete <strong>{n} selected {noun}</strong>?{" "}
+          {logTab === "events"
+            ? "Their snapshots and clips will also be deleted."
+            : "Their results and events will also be deleted, here and in Analysis Results."}{" "}
+          This action cannot be undone.
+        </>
+      ),
+      run: () => void remove(ids),
+    });
   }
 
-  const logTabs: { id: LogTab; label: string; icon: "bell" | "film"; count: number | null }[] = [
-    { id: "events", label: "Live events", icon: "bell", count: logStatus === "ready" ? allEvents.length : null },
-    { id: "videos", label: "Analyzed videos", icon: "film", count: jobsStatus === "ready" ? analyzedVideos.length : null },
+  const logTabs: { id: LogTab; label: string; icon: "bell" | "film" }[] = [
+    { id: "events", label: "Live events", icon: "bell" },
+    { id: "videos", label: "Analyzed videos", icon: "film" },
   ];
 
   return (
@@ -182,7 +192,6 @@ export default function EventLog({
             >
               <Icon name={tab.icon} size={16} />
               {tab.label}
-              {tab.count !== null && <span className="logs-tab-count">{tab.count}</span>}
             </button>
           ))}
         </div>
@@ -281,7 +290,7 @@ export default function EventLog({
         <ConfirmDialog
           title={confirm.title}
           message={confirm.message}
-          confirmLabel={confirm.confirmLabel}
+          confirmLabel="Yes, delete"
           onConfirm={() => {
             setConfirm(null);
             confirm.run();

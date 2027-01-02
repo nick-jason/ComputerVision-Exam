@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./Icon";
 
@@ -19,22 +19,35 @@ interface Props {
   onChange: (value: string) => void;
 }
 
+/** Below this much room (px) the menu moves up instead of shrinking further. */
+const MIN_MENU_HEIGHT = 280;
+
 /**
  * Shared behaviour for table-header popovers: the menu is portalled to <body>
  * with fixed positioning (so the scrolling table wrapper can't clip it) and
- * closes on outside click, resize, or page scroll.
+ * closes on outside click, resize, or page scroll. It always stays inside the
+ * window: it scrolls when taller than the room below the header, and moves up
+ * when that room is very small.
  */
-export function useHeaderPopover(menuWidth: number) {
+export function useHeaderPopover() {
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState({ top: 0, left: 0 });
+  const [pos, setPos] = useState<CSSProperties>({ top: 0, left: 0 });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     if (!open) return;
     const r = triggerRef.current?.getBoundingClientRect();
-    if (r) setPos({ top: r.bottom + 6, left: Math.max(8, Math.min(r.left, window.innerWidth - menuWidth - 8)) });
-  }, [open, menuWidth]);
+    const menu = menuRef.current;
+    if (!r || !menu) return;
+    const edge = 8;
+    const top = Math.max(edge, Math.min(r.bottom + 6, window.innerHeight - edge - Math.min(menu.offsetHeight, MIN_MENU_HEIGHT)));
+    setPos({
+      top,
+      left: Math.max(edge, Math.min(r.left, window.innerWidth - menu.offsetWidth - edge)),
+      "--menu-room": `${window.innerHeight - top - edge}px`,
+    } as CSSProperties);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -62,7 +75,7 @@ export function useHeaderPopover(menuWidth: number) {
 
 /** Table-header filter: the column title is the trigger for a single-choice menu. */
 export function HeaderFilter({ label, allLabel, allCount, value, options, onChange }: Props) {
-  const { open, setOpen, pos, triggerRef, menuRef } = useHeaderPopover(240);
+  const { open, setOpen, pos, triggerRef, menuRef } = useHeaderPopover();
   const [activeIdx, setActiveIdx] = useState(0);
 
   const rows: HeaderFilterOption[] = [{ value: "all", label: allLabel, count: allCount }, ...options];
@@ -135,7 +148,7 @@ export function HeaderFilter({ label, allLabel, allCount, value, options, onChan
             aria-label={`Filter by ${label.toLowerCase()}`}
             aria-activedescendant={`hf-opt-${activeIdx}`}
             tabIndex={-1}
-            style={{ top: pos.top, left: pos.left }}
+            style={pos}
             onKeyDown={onMenuKey}
           >
             <div className="hf-menu-title">Filter by {label.toLowerCase()}</div>

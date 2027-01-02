@@ -1,16 +1,16 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
-import { BarChart } from "../components/BarChart";
-import { BehaviorChart } from "../components/BehaviorChart";
-import { Donut, type Slice } from "../components/Donut";
-import { Icon, type IconName } from "../components/Icon";
-import { active as isRunning } from "../components/JobStatus";
-import { ReviewQueue } from "../components/ReviewQueue";
-import { DashboardSkeleton } from "../components/Skeleton";
-import { StateView } from "../components/StateView";
-import { useDashboardData } from "../hooks/useDashboardData";
-import type { EventVerdicts } from "../hooks/useEventVerdicts";
-import { behaviorLabel } from "../lib/behaviors";
+import { BarChart } from "../../components/BarChart";
+import { BehaviorChart } from "../../components/BehaviorChart";
+import { Donut, type Slice } from "../../components/Donut";
+import { Icon, type IconName } from "../../components/Icon";
+import { active as isRunning } from "../../components/JobStatus";
+import { ReviewQueue } from "../../components/ReviewQueue";
+import { DashboardSkeleton } from "../../components/Skeleton";
+import { StateView } from "../../components/StateView";
+import { useDashboardData } from "../../hooks/useDashboardData";
+import type { EventVerdicts } from "../../hooks/useEventVerdicts";
+import { behaviorLabel } from "../../lib/behaviors";
 import {
   EVENT_LIMIT,
   HIGH_SCORE,
@@ -23,11 +23,11 @@ import {
   rangeStart,
   summarize,
   type DashboardRange,
-} from "../lib/dashboard";
-import { verdictOf, type MediaItem } from "../lib/events";
-import { percent } from "../lib/format";
-import type { LiveState } from "../lib/liveState";
-import type { AnalysisJob, EventRow } from "../types";
+} from "../../lib/dashboard";
+import { verdictOf, type MediaItem } from "../../lib/events";
+import { percent } from "../../lib/format";
+import type { LiveState } from "../../lib/liveState";
+import type { AnalysisJob, EventRow } from "../../types";
 
 const MAX_BEHAVIORS = 8;
 const MAX_SLICES = 4; // in a donut, the last one being "Other"

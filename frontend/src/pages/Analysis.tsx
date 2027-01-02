@@ -187,9 +187,10 @@ export default function Analysis() {
 
       {cancelTarget && (
         <ConfirmDialog
-          title="Cancel this analysis?"
-          message={`Processing of ${cancelTarget.filename} will stop and any partial results will be discarded.`}
-          confirmLabel="Cancel analysis"
+          title="Stop analysis?"
+          message={<>Are you sure you want to stop processing <strong>{cancelTarget.filename}</strong>? Any partial results will be discarded.</>}
+          confirmLabel="Yes, stop"
+          cancelLabel="Keep processing"
           onConfirm={() => {
             const job = cancelTarget;
             setCancelTarget(null);

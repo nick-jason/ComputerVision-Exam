@@ -26,7 +26,7 @@ interface Props {
 
 /** Time column header: quick ranges with counts, a custom from–to range, and sort order. */
 export function TimeFilter({ label = "Time", value, onChange, sort, onSortChange, timestamps }: Props) {
-  const { open, setOpen, pos, triggerRef, menuRef } = useHeaderPopover(300);
+  const { open, setOpen, pos, triggerRef, menuRef } = useHeaderPopover();
   const [from, setFrom] = useState(value.from);
   const [to, setTo] = useState(value.to);
 
@@ -76,7 +76,7 @@ export function TimeFilter({ label = "Time", value, onChange, sort, onSortChange
             role="dialog"
             aria-label="Filter and sort by time"
             tabIndex={-1}
-            style={{ top: pos.top, left: pos.left }}
+            style={pos}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
                 e.preventDefault();
@@ -84,82 +84,85 @@ export function TimeFilter({ label = "Time", value, onChange, sort, onSortChange
               }
             }}
           >
-            <div className="hf-menu-title">Sort</div>
-            <div className="tf-seg" role="group" aria-label="Sort order">
-              {(["newest", "oldest"] as TimeSort[]).map((s) => (
-                <button
-                  key={s}
-                  type="button"
-                  className={sort === s ? "is-on" : undefined}
-                  aria-pressed={sort === s}
-                  onClick={() => onSortChange(s)}
-                >
-                  {s === "newest" ? "Newest first" : "Oldest first"}
-                </button>
-              ))}
-            </div>
-
-            <div className="hf-menu-title">Show from</div>
-            {TIME_PRESETS.map((p) => {
-              const v: TimeFilterValue = { ...TIME_FILTER_ALL, preset: p.value };
-              const isSel = value.preset === p.value;
-              return (
-                <button
-                  key={p.value}
-                  type="button"
-                  className={`hf-option${isSel ? " is-selected" : ""}${p.value === "all" ? " is-all" : ""}`}
-                  aria-pressed={isSel}
-                  onClick={() => {
-                    onChange(v);
-                    setOpen(false);
-                  }}
-                >
-                  <span className="hf-check" aria-hidden="true">
-                    {isSel && <Icon name="check" size={14} />}
-                  </span>
-                  <span className="hf-label">{p.label}</span>
-                  <span className="hf-count">{countFor(v)}</span>
-                </button>
-              );
-            })}
-
-            <form
-              className={`tf-custom${value.preset === "custom" ? " is-selected" : ""}`}
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (customInvalid) return;
-                onChange({ preset: "custom", from, to });
-                setOpen(false);
-              }}
-            >
-              <div className="hf-menu-title">Custom range</div>
-              <label>
-                <span>From</span>
-                <input type="datetime-local" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
-              </label>
-              <label>
-                <span>To</span>
-                <input type="datetime-local" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
-              </label>
-              {!!from && !!to && from > to && <p className="tf-error">"From" must be before "To".</p>}
-              <div className="tf-actions">
-                {value.preset !== "all" && (
+            <div className="tf-col">
+              <div className="hf-menu-title">Show from</div>
+              {TIME_PRESETS.map((p) => {
+                const v: TimeFilterValue = { ...TIME_FILTER_ALL, preset: p.value };
+                const isSel = value.preset === p.value;
+                return (
                   <button
+                    key={p.value}
                     type="button"
-                    className="tf-clear"
+                    className={`hf-option${isSel ? " is-selected" : ""}${p.value === "all" ? " is-all" : ""}`}
+                    aria-pressed={isSel}
                     onClick={() => {
-                      onChange(TIME_FILTER_ALL);
+                      onChange(v);
                       setOpen(false);
                     }}
                   >
-                    Clear filter
+                    <span className="hf-check" aria-hidden="true">
+                      {isSel && <Icon name="check" size={14} />}
+                    </span>
+                    <span className="hf-label">{p.label}</span>
+                    <span className="hf-count">{countFor(v)}</span>
                   </button>
-                )}
-                <button type="submit" className="tf-apply" disabled={customInvalid}>
-                  Apply range
-                </button>
+                );
+              })}
+            </div>
+            <div className="tf-col">
+              <div className="hf-menu-title">Sort</div>
+              <div className="tf-seg" role="group" aria-label="Sort order">
+                {(["newest", "oldest"] as TimeSort[]).map((s) => (
+                  <button
+                    key={s}
+                    type="button"
+                    className={sort === s ? "is-on" : undefined}
+                    aria-pressed={sort === s}
+                    onClick={() => onSortChange(s)}
+                  >
+                    {s === "newest" ? "Newest first" : "Oldest first"}
+                  </button>
+                ))}
               </div>
-            </form>
+
+              <form
+                className={`tf-custom${value.preset === "custom" ? " is-selected" : ""}`}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (customInvalid) return;
+                  onChange({ preset: "custom", from, to });
+                  setOpen(false);
+                }}
+              >
+                <div className="hf-menu-title">Custom range</div>
+                <label>
+                  <span>From</span>
+                  <input type="datetime-local" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} />
+                </label>
+                <label>
+                  <span>To</span>
+                  <input type="datetime-local" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
+                </label>
+                {!!from && !!to && from > to && <p className="tf-error">"From" must be before "To".</p>}
+                <div className="tf-actions">
+                  {value.preset !== "all" && (
+                    <button
+                      type="button"
+                      className="tf-clear"
+                      onClick={() => {
+                        onChange(TIME_FILTER_ALL);
+                        setOpen(false);
+                      }}
+                    >
+                      Clear filter
+                    </button>
+                  )}
+                  <button type="submit" className="tf-apply" disabled={customInvalid}>
+                    Apply range
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>,
           document.body,
         )}
