@@ -37,9 +37,14 @@ export function LiveMissedForm({ videoRef }: { videoRef: RefObject<HTMLVideoElem
 
   return (
     <form className="missed-form" onSubmit={(e) => void submit(e)}>
-      <label>
-        Missed something? (click here at that moment)
+      <div className="missed-text">
+        <h3 id="missed-title">Missed something?</h3>
+        <p className="job-note" id="missed-help">Click the field at that moment. The picture is taken right then.</p>
+      </div>
+      <div className="missed-row">
         <input
+          aria-labelledby="missed-title"
+          aria-describedby="missed-help"
           value={note}
           maxLength={300}
           required
@@ -47,11 +52,11 @@ export function LiveMissedForm({ videoRef }: { videoRef: RefObject<HTMLVideoElem
           onFocus={capture}
           onChange={(e) => setNote(e.target.value)}
         />
-      </label>
-      <button type="submit" className="secondary-btn">
-        Report missed
-      </button>
-      <span className="muted small" role="status">{message}</span>
+        <button type="submit" className="secondary-btn">
+          Report missed
+        </button>
+      </div>
+      <p className="job-note" role="status">{message}</p>
     </form>
   );
 }

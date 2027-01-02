@@ -31,6 +31,12 @@ export function formatFileSize(bytes: number): string {
   return `${mb < 10 ? mb.toFixed(1) : Math.round(mb)} MB`;
 }
 
+/** 840 → "840 ms", 16541 → "16.5 s" */
+export function formatDuration(ms: number | undefined): string {
+  if (ms === undefined) return "–";
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+}
+
 /** 95.4 → "1:35" */
 export function formatClock(seconds: number): string {
   const total = Math.floor(seconds);

@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 import type { PointerEvent } from "react";
 import { corners, seatsValid } from "../lib/seats";
 import type { Seat } from "../types";
+import { RowAction } from "./LogTableParts";
 
 const MAX_SEATS = 40;
 type Rect = Seat["rect"];
@@ -53,17 +54,22 @@ export function SeatOverlay({ seats, onChange }: { seats: Seat[]; onChange: (sea
     setMoved(null);
   }
 
-  function up(): void {
+  // Uses the release point itself: on a busy computer the last move may not be rendered yet.
+  function up(e: PointerEvent<HTMLDivElement>): void {
+    const [x, y] = position(e);
     cancel();
     if (moved) {
-      const rect = bounds(moved.quad);
-      if (bigEnough(rect)) onChange(seats.map((s, i) => (i === moved.seat ? { ...s, rect, quad: moved.quad } : s)));
+      const quad = moved.quad.map((p, i): [number, number] => (i === moved.corner ? [x, y] : p));
+      const rect = bounds(quad);
+      if (bigEnough(rect)) onChange(seats.map((s, i) => (i === moved.seat ? { ...s, rect, quad } : s)));
       return;
     }
-    if (!drag || !bigEnough(drag.rect) || seats.length >= MAX_SEATS) return;
+    if (!drag) return;
+    const rect = bounds([[drag.x, drag.y], [x, y]]);
+    if (!bigEnough(rect) || seats.length >= MAX_SEATS) return;
     let n = 1;
     while (seats.some((s) => s.name === `Seat ${n}`)) n += 1;
-    onChange([...seats, { name: `Seat ${n}`, rect: drag.rect }]);
+    onChange([...seats, { name: `Seat ${n}`, rect }]);
   }
 
   return (
@@ -93,11 +99,12 @@ export function SeatList({ seats, onChange }: { seats: Seat[]; onChange: (seats:
   return (
     <>
       {seats.length === 0 ? (
-        <p className="muted">No seats yet.</p>
+        <p className="seat-empty">No seats yet. Drag on the video to draw the first one.</p>
       ) : (
         <ul className="seat-list">
           {seats.map((s, i) => (
             <li key={i}>
+              <span className="seat-number" aria-hidden="true">{i + 1}</span>
               <input
                 value={s.name}
                 maxLength={40}
@@ -105,9 +112,7 @@ export function SeatList({ seats, onChange }: { seats: Seat[]; onChange: (seats:
                 aria-invalid={!s.name.trim() || seats.some((o, j) => j !== i && o.name.trim() === s.name.trim())}
                 onChange={(e) => onChange(seats.map((o, j) => (j === i ? { ...o, name: e.target.value } : o)))}
               />
-              <button type="button" className="link-btn delete-btn" onClick={() => onChange(seats.filter((_, j) => j !== i))}>
-                Delete
-              </button>
+              <RowAction icon="trash" danger tooltip="Delete seat" label={`Delete ${s.name || `seat ${i + 1}`}`} onClick={() => onChange(seats.filter((_, j) => j !== i))} />
             </li>
           ))}
         </ul>
@@ -130,7 +135,9 @@ export function SeatPanel({
   return (
     <section className="seat-panel">
       <div className="events-head">
-        <h3>Edit seats</h3>
+        <h3>
+          Seats <span className="logs-tab-count">{seats.length}</span>
+        </h3>
         <span className="events-actions">
           <button type="button" className="secondary-btn tone tone-amber" disabled={seats.length === 0} onClick={() => onChange([])}>
             Delete all
@@ -141,8 +148,8 @@ export function SeatPanel({
         </span>
       </div>
       <p className="muted small">
-        Drag on the video to draw one box per seat, then name it (a student name is fine). Drag a corner dot to fit a tilted seat. A person who sits in a box for
-        ≥ 1.5 s is labeled with that seat.
+        Draw one box per seat, then name it (a student name is fine). Drag a corner dot to fit a tilted seat. Anyone who stays in a box for 1.5 s gets
+        that seat's name.
       </p>
       <SeatList seats={seats} onChange={onChange} />
     </section>

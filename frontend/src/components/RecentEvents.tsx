@@ -9,7 +9,7 @@ import { Icon } from "./Icon";
 import { RecentEventsSkeleton } from "./Skeleton";
 import { StateView } from "./StateView";
 
-const MAX_ROWS = 8;
+const MAX_ROWS = 20; // the list scrolls inside its panel
 
 /** The owner's latest saved events, beside the live video. */
 export function RecentEvents({

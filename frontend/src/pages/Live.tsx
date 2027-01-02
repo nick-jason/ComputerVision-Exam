@@ -1,5 +1,5 @@
-import type { CSSProperties } from "react";
 import { useState } from "react";
+import type { CSSProperties } from "react";
 import { Icon } from "../components/Icon";
 import { LiveMissedForm } from "../components/LiveMissedForm";
 import { RecentEvents } from "../components/RecentEvents";
@@ -10,10 +10,14 @@ import type { EventVerdicts } from "../hooks/useEventVerdicts";
 import type { useLiveSession } from "../hooks/useLiveSession";
 import { behaviorLabel } from "../lib/behaviors";
 import type { MediaItem } from "../lib/events";
+import { formatDuration } from "../lib/format";
 import { LIVE_STATE_LABEL, liveStateOf } from "../lib/liveState";
 import type { EventRow } from "../types";
 
 type LiveSession = ReturnType<typeof useLiveSession>;
+
+/** Above this, boxes and alerts visibly lag behind the video. */
+const SLOW_MS = 2000;
 
 /**
  * Camera, controls and the side panels. Stays mounted while another page is
@@ -69,9 +73,12 @@ export default function Live({
   const liveState = liveStateOf(session);
   const liveStateLabel = liveState && LIVE_STATE_LABEL[liveState];
 
+  const editing = editingSeats && cameraOn;
+  const slow = streaming && (latest?.total_ms ?? 0) > SLOW_MS;
+
   return (
     <div
-      className="layout"
+      className="layout live-layout"
       style={{
         display: active ? "grid" : "none",
         ...(latest?.width && latest.height ? ({ "--stage-ratio": latest.width / latest.height } as CSSProperties) : undefined),
@@ -79,9 +86,7 @@ export default function Live({
     >
       <div className="main-col">
         <div className="stage-card">
-        <section
-          className="stage"
-        >
+        <section className="stage">
           <video
             ref={videoRef}
             muted
@@ -89,7 +94,7 @@ export default function Live({
             style={{ transform: mirror ? "scaleX(-1)" : "none" }}
           />
           <canvas ref={canvasRef} width={640} height={480} />
-          {editingSeats && cameraOn && <SeatOverlay seats={seats} onChange={setSeats} />}
+          {editing && <SeatOverlay seats={seats} onChange={setSeats} />}
           {liveState && <span className={`state-pill ${liveState}`}>{liveStateLabel}</span>}
           <div className="badges">
             {latest?.recording && <span className="badge rec">● REC</span>}
@@ -128,55 +133,55 @@ export default function Live({
             type="button"
             className="secondary-btn tone tone-violet"
             disabled={!cameraOn}
-            aria-pressed={editingSeats}
+            aria-pressed={editing}
             onClick={() => setEditingSeats((v) => !v)}
           >
             Edit seats
           </button>
           <span className="controls-spacer" />
-          <label className="toggle-chip">
+          <label className="toggle-chip" data-tooltip="Mirror view">
             <Icon name="flip" />
-            Mirror view
-            <input type="checkbox" role="switch" className="switch" checked={mirror} onChange={(e) => handleMirrorChange(e.target.checked)} />
+            <span className="chip-text">Mirror view</span>
+            <input type="checkbox" role="switch" aria-label="Mirror view" className="switch" checked={mirror} onChange={(e) => handleMirrorChange(e.target.checked)} />
           </label>
-          <label className="toggle-chip">
+          <label className="toggle-chip" data-tooltip="Beep on alert">
             <Icon name="bell" />
-            Beep on alert
-            <input type="checkbox" role="switch" className="switch" checked={beepOn} onChange={(e) => handleBeepChange(e.target.checked)} />
+            <span className="chip-text">Beep on alert</span>
+            <input type="checkbox" role="switch" aria-label="Beep on alert" className="switch" checked={beepOn} onChange={(e) => handleBeepChange(e.target.checked)} />
           </label>
         </section>
         </div>
 
-        {editingSeats && cameraOn && (
-          <SeatPanel seats={seats} onChange={setSeats} onDone={() => setEditingSeats(false)} />
-        )}
-
-        {isOwner && cameraOn && <LiveMissedForm videoRef={videoRef} />}
-
-        <p className="status" aria-live="polite">{status}</p>
         {alertsNow.length > 0 && (
           <p className="alert-line" role="alert">
             Alert: {alertsNow.map((a) => `${behaviorLabel(a.behavior)} (${seatOrId(a.track_id)})`).join(", ")}
           </p>
         )}
-        {latest && (
-          <>
-            <div className="kpi-grid" title={`Frame ${latest.seq ?? "-"}`}>
-              <div className="kpi">
-                <span className="kpi-label">People</span>
-                <span className="kpi-value">{latest.people?.length ?? 0}</span>
-              </div>
-              <div className="kpi">
-                <span className="kpi-label">Pose inference</span>
-                <span className="kpi-value">{latest.infer_ms?.toFixed(0) ?? "-"}</span>
-                <span className="kpi-unit">ms</span>
-              </div>
-              <div className="kpi">
-                <span className="kpi-label">Total</span>
-                <span className="kpi-value">{latest.total_ms?.toFixed(0) ?? "-"}</span>
-                <span className="kpi-unit">ms</span>
-              </div>
-            </div>
+        {(status || latest) && (
+          <section className="live-status" title={latest ? `Frame ${latest.seq ?? "-"}` : undefined}>
+            <p className="status" aria-live="polite">{status}</p>
+            {latest && (
+              <dl className="live-metrics">
+                <div>
+                  <dt>People</dt>
+                  <dd>{latest.people?.length ?? 0}</dd>
+                </div>
+                <div>
+                  <dt>Pose inference</dt>
+                  <dd>{formatDuration(latest.infer_ms)}</dd>
+                </div>
+                <div>
+                  <dt>Per frame</dt>
+                  <dd className={slow ? "is-slow" : undefined}>{formatDuration(latest.total_ms)}</dd>
+                </div>
+              </dl>
+            )}
+            {slow && (
+              <p className="live-slow">
+                <Icon name="info" size={16} />
+                The server needs {formatDuration(latest?.total_ms)} per frame, so boxes and alerts arrive late. Closing other heavy programs on it can help.
+              </p>
+            )}
             {taggedPeople.length > 0 && (
               <div className="stats">
                 {taggedPeople.map((p, index) => (
@@ -186,8 +191,9 @@ export default function Live({
                 ))}
               </div>
             )}
-          </>
+          </section>
         )}
+        {isOwner && cameraOn && <LiveMissedForm videoRef={videoRef} />}
 
         <p className="muted small">
           Camera frames are sent to the server for analysis
@@ -196,8 +202,12 @@ export default function Live({
       </div>
 
       <aside className="side-col">
+        {/* The seat list needs the room, so the events step aside until Done. */}
+        {editing && (
+          <SeatPanel seats={seats} onChange={setSeats} onDone={() => setEditingSeats(false)} />
+        )}
         {latest && <SuspiciousPanel frame={latest} />}
-        {isOwner ? (
+        {editing ? null : isOwner ? (
           <RecentEvents events={events} loading={eventsLoading} error={eventsError} verdicts={verdicts} viewingKey={viewingKey} onView={onView} />
         ) : (
           <SessionLog entries={alertLog} onClear={clearAlertLog} />
