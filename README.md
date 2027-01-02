@@ -272,7 +272,8 @@ session can run at a time, because both share one GPU pipeline.
 - **Analysis / Results** (both accounts): upload a recording (MP4/WebM/MOV/MKV/AVI;
   limits under `web:` in `config.yaml`). It is processed by the same pipeline
   in a background job; the temporary upload is deleted after processing, except for the owner: it is
-  kept in `events/owner/feedback/sources/` until you delete the analysis. The
+  kept in `events/owner/feedback/sources/` until you delete the analysis. Open a result to replay it next to its
+  detections; click a detection's time to play the video from there. The
   ✓/✗ and "Report missed" answers on the results page are saved to
   `events/owner/feedback/feedback.jsonl`, each with a clean frame in
   `feedback/images/` (label them with `python tools/own_data.py prelabel

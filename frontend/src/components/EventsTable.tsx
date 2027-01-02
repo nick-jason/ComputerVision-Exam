@@ -2,10 +2,11 @@ import type { Dispatch, SetStateAction } from "react";
 import { fileUrl } from "../api";
 import type { EventVerdicts } from "../hooks/useEventVerdicts";
 import { useLogTable, type LogTableColumns } from "../hooks/useLogTable";
-import { behaviorDurations, behaviorLabel } from "../lib/behaviors";
+import { behaviorLabel } from "../lib/behaviors";
 import { clipOf, snapshotOf, type MediaItem } from "../lib/events";
 import { formatEventTime } from "../lib/format";
 import type { EventRow } from "../types";
+import { BehaviorList } from "./BehaviorList";
 import { ConfidenceMeter } from "./ConfidenceMeter";
 import { EventVerdict } from "./EventVerdict";
 import { HeaderFilter } from "./HeaderFilter";
@@ -83,19 +84,7 @@ export function EventsTable({
                   <PersonCell row={row} onView={() => onView(snapshotOf(row))} />
                 </td>
                 <td className="log-wrap">
-                  <div className="behavior-list">
-                    {behaviorDurations(row).map(({ behavior, seconds }) => (
-                      <span key={behavior} className="behavior-badge">
-                        {behaviorLabel(behavior)}
-                        {seconds !== undefined && <span className="behavior-time">{seconds.toFixed(1)}s</span>}
-                      </span>
-                    ))}
-                  </div>
-                  {row.meta?.reason &&
-                    // Skip a reason the badges already name.
-                    !behaviorLabel(row.behavior).toLowerCase().includes(behaviorLabel(row.meta.reason).toLowerCase()) && (
-                      <div className="behavior-reason">Reason: {behaviorLabel(row.meta.reason)}</div>
-                    )}
+                  <BehaviorList event={row} />
                 </td>
                 <td>
                   <ConfidenceMeter value={row.confidence} />

@@ -13,6 +13,7 @@ export interface EventMeta {
   seat?: string;
   reason?: string; // why a "suspicious" event fired
   durations?: Record<string, number>; // seconds per behavior, kept when rows merge
+  video_s?: number; // analyzed videos: middle of the event, in seconds from the start
   person_box?: [number, number, number, number]; // the person in the snapshot, as fractions of it
 }
 

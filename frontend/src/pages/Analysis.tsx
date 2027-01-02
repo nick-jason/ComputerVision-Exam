@@ -7,7 +7,7 @@ import { ConfirmDialog } from "../components/Modal";
 import { JobListSkeleton } from "../components/Skeleton";
 import { StateView } from "../components/StateView";
 import { Dropzone, isSupportedVideo } from "../components/VideoInput";
-import { active } from "../components/JobDetail";
+import { active } from "../components/JobStatus";
 import type { AnalysisJob, Seat } from "../types";
 
 const RECENT_JOBS = 8;

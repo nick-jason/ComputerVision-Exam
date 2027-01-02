@@ -114,21 +114,18 @@ export function VideosTableSkeleton() {
   );
 }
 
-/** `manage`: rows with a select box and a delete button, as on the Results page. */
 function JobRows({ manage = false }: { manage?: boolean }) {
   return (
-    <ul className="events-list is-loading">
+    <ul className={manage ? "job-list is-manage is-loading" : "job-list is-loading"}>
       {rows(5).map((i) => (
-        <li key={i} className={manage ? "result-item" : undefined}>
+        <li key={i} className="job-row">
           {manage && <Bone w={17} h={17} r={4} />}
-          <span className={manage ? "bone-row result-open" : "bone-row"}>
-            <Bone w={vary(i, [120, 168, 96])} h={14} />
-            <Bone w={vary(i, [150, 130])} h={10} />
+          <Bone w={40} h={40} r={10} />
+          <span className="bone-stack">
+            <Bone w={vary(i, [180, 130, 220])} h={14} />
+            <Bone w={vary(i, [110, 140])} h={10} />
           </span>
-          <span className="event-links">
-            <Bone w={vary(i, [64, 92])} h={26} r={999} />
-            {manage && <Bone w={34} h={34} r={9} />}
-          </span>
+          <Bone w={vary(i, [52, 84])} h={24} r={999} />
         </li>
       ))}
     </ul>
@@ -138,36 +135,43 @@ function JobRows({ manage = false }: { manage?: boolean }) {
 export function JobListSkeleton() {
   return (
     <Loading label="Loading your uploads…">
-      <ul className="job-list is-loading">
-        {rows(4).map((i) => (
-          <li key={i} className="job-row">
-            <Bone w={40} h={40} r={10} />
-            <span className="bone-stack">
-              <Bone w={vary(i, [180, 130, 220])} h={14} />
-              <Bone w={vary(i, [110, 140])} h={10} />
-            </span>
-            <Bone w={vary(i, [52, 84])} h={24} r={999} />
-          </li>
-        ))}
-      </ul>
+      <JobRows />
     </Loading>
   );
 }
 
-/** Includes the search/status toolbar and select-all bar, which appear with the data. */
 export function ResultsSkeleton() {
   return (
     <Loading label="Loading analysis results…">
-      <div className="log-toolbar">
-        {[120, 50].map((w) => (
-          <span key={w} className="bone-field">
-            <Bone w={w} />
-            <Bone w={220} h={38} r={8} />
-          </span>
-        ))}
+      <div className="results-bar">
+        <span className="results-all"><Bone w={17} h={17} r={4} /><Bone w={60} /></span>
+        <Bone w={260} h={42} r={8} />
+        <Bone w={150} h={42} r={8} />
       </div>
-      <div className="bulk-bar"><Bone w={160} h={23} r={6} /></div>
       <JobRows manage />
+    </Loading>
+  );
+}
+
+export function ResultDetailSkeleton() {
+  return (
+    <Loading label="Loading this result…">
+      <div className="result-head">
+        <Bone w={90} h={14} />
+        <div className="result-title"><span className="bone-stack"><Bone w={220} h={20} /><Bone w={260} h={10} /></span></div>
+      </div>
+      <div className="result-grid">
+        <span className="bone result-video-bone" />
+        <div className="result-side">
+          <Bone w={120} h={18} />
+          {rows(5).map((i) => (
+            <span key={i} className="bone-row">
+              <Bone w={62} h={28} r={999} />
+              <Bone w={vary(i, [150, 190, 120])} h={24} r={999} />
+            </span>
+          ))}
+        </div>
+      </div>
     </Loading>
   );
 }

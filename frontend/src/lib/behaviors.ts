@@ -1,13 +1,3 @@
-// One line per event of a merged row; a single event shows just its duration.
-export function durationLines(e: {
-  duration_s: number;
-  meta?: { durations?: Record<string, number> };
-}): string[] {
-  const parts = Object.entries(e.meta?.durations ?? {});
-  if (parts.length < 2) return [`${e.duration_s.toFixed(1)}s`];
-  return parts.map(([b, s]) => `${behaviorLabel(b)} ${s.toFixed(1)}s`);
-}
-
 /** Each behavior of a row with its own length, e.g. Phone use 3.3 s and Suspicious 14.8 s. */
 export function behaviorDurations(e: {
   behavior: string;

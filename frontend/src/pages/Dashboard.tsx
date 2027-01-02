@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { fileUrl } from "../api";
 import { BarChart } from "../components/BarChart";
 import { Icon, type IconName } from "../components/Icon";
-import { active as isRunning } from "../components/JobDetail";
+import { active as isRunning } from "../components/JobStatus";
 import { DashboardSkeleton } from "../components/Skeleton";
 import { StateView } from "../components/StateView";
 import { useDashboardData } from "../hooks/useDashboardData";

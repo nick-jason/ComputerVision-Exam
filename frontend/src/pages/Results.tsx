@@ -1,41 +1,57 @@
-import { useEffect, useMemo, useState } from "react";
-import {
-  cancelAnalysis,
-  deleteAnalysis,
-  fetchAnalysisJob,
-  fetchAnalysisJobs,
-} from "../api";
-import { ConfirmDialog } from "../components/Modal";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { cancelAnalysis, deleteAnalysis, fetchAnalysisJob, fetchAnalysisJobs } from "../api";
 import { Icon } from "../components/Icon";
-import { ResultsSkeleton } from "../components/Skeleton";
+import { JobDetail } from "../components/JobDetail";
+import { JobList } from "../components/JobList";
+import { STATUS_LABEL, active } from "../components/JobStatus";
+import { SelectAllBox } from "../components/LogTableParts";
+import { ConfirmDialog } from "../components/Modal";
+import { Pagination } from "../components/Pagination";
+import { ResultDetailSkeleton, ResultsSkeleton } from "../components/Skeleton";
 import { StateView } from "../components/StateView";
-import { JobDetail, STATUS_LABEL, StatusBadge, active, when } from "../components/JobDetail";
+import { useRowDeletion } from "../hooks/useRowDeletion";
 import type { AnalysisJob } from "../types";
 
-// Deep link from the Analysis page: #/results/<job-id> opens that job expanded.
+const PAGE_SIZE = 25;
+
+/** #/results/<job-id> shows that result; #/results shows the list. */
 function jobIdFromHash(): string | null {
   const match = window.location.hash.match(/^#\/results\/(.+)$/);
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+function showList(): void {
+  window.location.hash = "#/results";
+}
+
+/** Every analyzed video, and the result of the one that is open. */
 export default function Results() {
   const [jobs, setJobs] = useState<AnalysisJob[]>([]);
   const [loaded, setLoaded] = useState(false);
-  // True when the very first list load failed (nothing to show yet).
-  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false); // the last list request failed
   const [reloadKey, setReloadKey] = useState(0);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("all");
-  const [selected, setSelected] = useState<AnalysisJob | null>(null);
-  const [scrollToId, setScrollToId] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [openId, setOpenId] = useState(jobIdFromHash);
+  const [detail, setDetail] = useState<AnalysisJob | null>(null);
+  const [detailFailed, setDetailFailed] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<AnalysisJob | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<null | { kind: "one"; job: AnalysisJob } | { kind: "many" }>(null);
-  const [checked, setChecked] = useState<Set<string>>(new Set());
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<AnalysisJob[] | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [errorView, setErrorView] = useState<string | null>(null); // where the last action was: a job id, or null for the list
+  const listScroll = useRef(0);
 
-  const selectedId = selected?.id;
-  const selectedActive = selected ? active(selected) : false;
+  const deletion = useRowDeletion({
+    ids: jobs.filter((j) => !active(j)).map((j) => j.id), // a running job must be cancelled first
+    noun: "results",
+    deleteRow: deleteAnalysis,
+    onDeleted: (ids) => {
+      setJobs((prev) => prev.filter((j) => !ids.has(j.id)));
+      if (openId && ids.has(openId)) showList();
+    },
+  });
+  const error = errorView === openId ? (cancelError ?? deletion.error) : null;
 
   useEffect(() => {
     const tick = () => {
@@ -46,168 +62,188 @@ export default function Results() {
           setLoadFailed(false);
         })
         .catch(() => setLoadFailed(true));
-      if (selectedId && selectedActive) {
-        fetchAnalysisJob(selectedId)
-          .then(setSelected)
-          .catch(() => undefined);
-      }
     };
     tick();
     const timer = window.setInterval(tick, 3000);
     return () => window.clearInterval(timer);
-  }, [selectedId, selectedActive, reloadKey]);
+  }, [reloadKey]);
 
-  // Open the job named in the hash (#/results/<id>, linked from Analysis > View).
   useEffect(() => {
-    const openFromHash = () => {
-      const id = jobIdFromHash();
-      if (!id) return;
-      setSearch("");
-      setStatus("all");
-      fetchAnalysisJob(id)
-        .then((job) => {
-          setSelected(job);
-          setScrollToId(job.id);
-        })
-        .catch(() => setError("Could not load this job"));
+    const onHash = (e: HashChangeEvent) => {
+      if (/#\/results$/.test(e.oldURL)) listScroll.current = window.scrollY;
+      setOpenId(jobIdFromHash());
     };
-    openFromHash();
-    window.addEventListener("hashchange", openFromHash);
-    return () => window.removeEventListener("hashchange", openFromHash);
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
+  // A result opens at its top; going back returns to the same place in the list.
   useEffect(() => {
-    if (scrollToId && selected?.id === scrollToId) {
-      document.getElementById(`job-detail-${scrollToId}`)?.scrollIntoView({ block: "start" });
-      setScrollToId(null);
+    if (/^#\/results/.test(window.location.hash)) window.scrollTo(0, openId ? 0 : listScroll.current);
+  }, [openId]);
+
+  const running = detail !== null && active(detail);
+  useEffect(() => {
+    if (!openId) {
+      setDetail(null);
+      setDetailFailed(false);
+      return;
     }
-  }, [scrollToId, selected]);
-
-  const visible = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    return jobs.filter(
-      (j) =>
-        (status === "all" || j.status === status) &&
-        (!needle || j.filename.toLowerCase().includes(needle)),
-    );
-  }, [jobs, search, status]);
-
-  // Only finished jobs can be deleted; running ones must be cancelled first.
-  const deletable = visible.filter((j) => !active(j)).map((j) => j.id);
-  const selectedIds = deletable.filter((id) => checked.has(id));
-  const allChecked = deletable.length > 0 && selectedIds.length === deletable.length;
-
-  const toggle = (id: string) =>
-    setChecked((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  const toggleAll = () => setChecked(allChecked ? new Set() : new Set(deletable));
-
-  async function doDelete(): Promise<void> {
-    const target = deleteTarget;
-    setDeleteTarget(null);
-    if (!target) return;
-    const ids = target.kind === "one" ? [target.job.id] : selectedIds;
-    setBusy(true);
-    try {
-      const results = await Promise.allSettled(ids.map((id) => deleteAnalysis(id)));
-      const failed = results.filter((r) => r.status === "rejected").length;
-      setError(failed ? `${failed} of ${ids.length} analyses could not be deleted.` : null);
-      if (selected && ids.includes(selected.id)) setSelected(null);
-      setChecked(new Set());
-      setJobs(await fetchAnalysisJobs());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete");
-    } finally {
-      setBusy(false);
-    }
-  }
+    let stale = false;
+    const load = () =>
+      fetchAnalysisJob(openId)
+        .then((job) => {
+          if (stale) return;
+          setDetail(job);
+          setDetailFailed(false);
+        })
+        .catch(() => !stale && setDetailFailed(true));
+    void load();
+    const timer = running ? window.setInterval(load, 3000) : undefined;
+    return () => {
+      stale = true;
+      window.clearInterval(timer);
+    };
+  }, [openId, running, reloadKey]);
 
   async function doCancel(job: AnalysisJob): Promise<void> {
     try {
       const updated = await cancelAnalysis(job.id);
-      if (selected?.id === job.id) setSelected(updated);
+      setDetail((prev) => (prev?.id === job.id ? { ...prev, ...updated } : prev));
+      setCancelError(null);
       setJobs(await fetchAnalysisJobs());
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not cancel this job");
+      setCancelError(err instanceof Error ? err.message : "Could not cancel this job");
     }
   }
 
-  const counts = useMemo(() => {
-    const c: Record<string, number> = {};
-    for (const j of jobs) c[j.status] = (c[j.status] ?? 0) + 1;
-    return c;
-  }, [jobs]);
+  const matches = useMemo(() => {
+    const needle = search.trim().toLowerCase();
+    return jobs.filter(
+      (j) => (status === "all" || j.status === status) && (!needle || j.filename.toLowerCase().includes(needle)),
+    );
+  }, [jobs, search, status]);
+  const currentPage = Math.min(page, Math.max(1, Math.ceil(matches.length / PAGE_SIZE)));
+  const visible = matches.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const selectedCount = deletion.selected.size;
+  const statuses = Object.keys(STATUS_LABEL).filter((s) => s === status || jobs.some((j) => j.status === s));
 
-  async function open(job: AnalysisJob): Promise<void> {
-    if (selected?.id === job.id) {
-      setSelected(null);
-      return;
-    }
-    try {
-      setSelected(await fetchAnalysisJob(job.id));
-      setError(null);
-    } catch {
-      setError("Could not load this job");
-    }
+  const dialogs = (
+    <>
+      {cancelTarget && (
+        <ConfirmDialog
+          title="Cancel this analysis?"
+          message={`Processing of ${cancelTarget.filename} will stop and any partial results will be discarded.`}
+          confirmLabel="Cancel analysis"
+          onConfirm={() => {
+            const job = cancelTarget;
+            setCancelTarget(null);
+            setErrorView(openId);
+            void doCancel(job);
+          }}
+          onClose={() => setCancelTarget(null)}
+        />
+      )}
+      {deleteTarget && (
+        <ConfirmDialog
+          title={deleteTarget.length === 1 ? "Delete this result?" : `Delete ${deleteTarget.length} results?`}
+          message={`${
+            deleteTarget.length === 1 ? deleteTarget[0].filename : `${deleteTarget.length} results`
+          }: the annotated video, the detections and their history will be permanently deleted. This cannot be undone.`}
+          confirmLabel="Delete permanently"
+          onConfirm={() => {
+            const ids = deleteTarget.map((j) => j.id);
+            setDeleteTarget(null);
+            setErrorView(openId);
+            setCancelError(null);
+            void deletion.remove(ids);
+          }}
+          onClose={() => setDeleteTarget(null)}
+        />
+      )}
+    </>
+  );
+  const errorLine = error && (
+    <p className="error" role="alert">
+      {error}
+    </p>
+  );
+  const retry = (
+    <button
+      type="button"
+      className="secondary-btn"
+      onClick={() => {
+        setLoadFailed(false);
+        setDetailFailed(false);
+        setReloadKey((k) => k + 1);
+      }}
+    >
+      <Icon name="refresh" size={16} />
+      Try again
+    </button>
+  );
+
+  if (openId) {
+    return (
+      <section className="events-panel logs-page">
+        {errorLine}
+        {detail?.id === openId ? (
+          <JobDetail key={openId} job={detail} onCancel={setCancelTarget} onDelete={(job) => setDeleteTarget([job])} />
+        ) : detailFailed ? (
+          <StateView
+            kind="error"
+            title="Couldn't open this result"
+            description="It may have been deleted, or the server is not running."
+            action={
+              <>
+                {retry}
+                <button type="button" className="secondary-btn" onClick={showList}>
+                  All results
+                </button>
+              </>
+            }
+          />
+        ) : (
+          <ResultDetailSkeleton />
+        )}
+        {dialogs}
+      </section>
+    );
   }
-
-  // Nothing to search or filter yet: hide the toolbar and header link, and let
-  // the empty state carry the single call to action.
-  const hasJobs = jobs.length > 0;
 
   return (
     <section className="events-panel logs-page">
-      <div className="events-head">
+      <div className="logs-head results-head">
         <div>
           <h2>Analysis Results</h2>
-          <span className="log-subtitle">
-            {hasJobs ? (
-              <>
-                {jobs.length} {jobs.length === 1 ? "job" : "jobs"} · {counts.done ?? 0} done
-                {counts.failed ? ` · ${counts.failed} failed` : ""}
-                {counts.cancelled ? ` · ${counts.cancelled} cancelled` : ""}
-              </>
-            ) : (
-              "Annotated videos and detected behaviors from your uploaded recordings"
-            )}
-          </span>
+          <span className="log-subtitle">Open a video to replay it and see what was detected</span>
         </div>
-        {hasJobs && (
-          <a className="link-btn" href="#/analysis">
-            New analysis →
-          </a>
+        {selectedCount > 0 ? (
+          <span className="events-actions">
+            <span className="logs-selected">{selectedCount} selected</span>
+            <button type="button" className="secondary-btn" onClick={() => deletion.setSelected(new Set())}>
+              Clear
+            </button>
+            <button
+              type="button"
+              className="danger-btn"
+              disabled={deletion.deleting}
+              onClick={() => setDeleteTarget(jobs.filter((j) => deletion.selected.has(j.id)))}
+            >
+              <Icon name="trash" size={16} />
+              {deletion.deleting ? "Deleting…" : "Delete selected"}
+            </button>
+          </span>
+        ) : (
+          jobs.length > 0 && (
+            <button type="button" onClick={() => (window.location.hash = "#/analysis")}>
+              <Icon name="upload" size={16} />
+              Analyze a video
+            </button>
+          )
         )}
       </div>
-      {error && <p className="error">{error}</p>}
-
-      {hasJobs && (
-      <div className="log-toolbar">
-        <label>
-          Search by filename
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="e.g. classroom-a.mp4"
-          />
-        </label>
-        <label>
-          Status
-          <select value={status} onChange={(e) => setStatus(e.target.value)}>
-            <option value="all">All statuses</option>
-            {Object.entries(STATUS_LABEL).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      )}
-
+      {errorLine}
       {loaded && loadFailed && (
         <p className="state-stale" role="status">
           <Icon name="info" size={16} />
@@ -220,19 +256,7 @@ export default function Results() {
           kind="error"
           title="Couldn't load analysis results"
           description="Check that the server is running, then try again."
-          action={
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={() => {
-                setLoadFailed(false);
-                setReloadKey((k) => k + 1);
-              }}
-            >
-              <Icon name="refresh" size={16} />
-              Try again
-            </button>
-          }
+          action={retry}
         />
       ) : !loaded ? (
         <ResultsSkeleton />
@@ -250,142 +274,83 @@ export default function Results() {
             </button>
           }
         />
-      ) : visible.length === 0 ? (
-        <StateView
-          kind="no-results"
-          title="No results match your filters"
-          description={
-            search.trim()
-              ? <>Nothing matches “{search.trim()}”{status !== "all" ? ` with status ${STATUS_LABEL[status] ?? status}` : ""}.</>
-              : "Try a different status or search term."
-          }
-          action={
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={() => {
-                setSearch("");
-                setStatus("all");
-              }}
-            >
-              <Icon name="eraser" size={16} />
-              Clear filters
-            </button>
-          }
-        />
       ) : (
         <>
-          <div className={selectedIds.length > 0 ? "bulk-bar active" : "bulk-bar"} aria-live="polite">
-            <label>
-              <input type="checkbox" checked={allChecked} onChange={toggleAll} />
-              {selectedIds.length > 0 ? `${selectedIds.length} selected` : "Select all finished"}
+          <div className="results-bar">
+            <label className="results-all">
+              <SelectAllBox
+                ids={visible.filter((j) => !active(j)).map((j) => j.id)}
+                label="Select all finished results on this page"
+                selected={deletion.selected}
+                onSelect={deletion.setSelected}
+              />
+              {matches.length} {matches.length === 1 ? "video" : "videos"}
             </label>
-            {selectedIds.length > 0 && (
-              <button
-                type="button"
-                className="danger-btn"
-                disabled={busy}
-                onClick={() => setDeleteTarget({ kind: "many" })}
-              >
-                <Icon name="trash" size={16} />
-                {busy ? "Deleting…" : `Delete ${selectedIds.length} selected`}
-              </button>
-            )}
+            <span className="results-search">
+              <Icon name="search" size={16} />
+              <input
+                type="search"
+                aria-label="Search by filename"
+                placeholder="Search by filename"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+              />
+            </span>
+            <select
+              aria-label="Status"
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="all">All statuses</option>
+              {statuses.map((value) => (
+                <option key={value} value={value}>
+                  {STATUS_LABEL[value]}
+                </option>
+              ))}
+            </select>
           </div>
-          <ul className="events-list">
-            {visible.map((job) => (
-              <li
-                key={job.id}
-                className={`${checked.has(job.id) ? "result-item selected" : "result-item"}${
-                  selected?.id === job.id ? " expanded" : ""
-                }`}
-              >
-                {!active(job) && (
-                  <input
-                    type="checkbox"
-                    checked={checked.has(job.id)}
-                    onChange={() => toggle(job.id)}
-                    aria-label={`Select ${job.filename}`}
-                  />
-                )}
+          {matches.length === 0 ? (
+            <StateView
+              kind="no-results"
+              title="No results match your filters"
+              description="Try a different status or search term."
+              action={
                 <button
                   type="button"
-                  className="link-btn result-open"
-                  aria-expanded={selected?.id === job.id}
-                  aria-controls={`job-detail-${job.id}`}
-                  onClick={() => void open(job)}
+                  className="secondary-btn"
+                  onClick={() => {
+                    setSearch("");
+                    setStatus("all");
+                  }}
                 >
-                  <strong>{job.filename}</strong>{" "}
-                  <span className="muted small">
-                    {when(job.created_at)} · {job.progress}%
-                  </span>{" "}
-                  <span className="result-chevron" aria-hidden="true">
-                    {selected?.id === job.id ? "▾" : "▸"}
-                  </span>
+                  <Icon name="eraser" size={16} />
+                  Clear filters
                 </button>
-                <span className="event-links">
-                  <StatusBadge status={job.status} />
-                  {active(job) && (
-                    <button
-                      type="button"
-                      className="link-btn tone tone-amber"
-                      onClick={() => setCancelTarget(job)}
-                    >
-                      <Icon name="ban" size={16} />
-                      Cancel
-                    </button>
-                  )}
-                  {!active(job) && (
-                    <button
-                      type="button"
-                      className="icon-btn danger"
-                      data-tooltip="Delete result"
-                      aria-label={`Delete ${job.filename}`}
-                      onClick={() => setDeleteTarget({ kind: "one", job })}
-                    >
-                      <Icon name="trash" size={16} />
-                    </button>
-                  )}
-                </span>
-                {selected && selected.id === job.id && (
-                  <div id={`job-detail-${job.id}`} className="result-detail">
-                    <JobDetail
-                      job={selected}
-                      onCancel={setCancelTarget}
-                      onDelete={(deleted) => setDeleteTarget({ kind: "one", job: deleted })}
-                    />
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
+              }
+            />
+          ) : (
+            <JobList
+              jobs={visible}
+              onCancel={setCancelTarget}
+              manage={{
+                selected: deletion.selected,
+                onSelect: deletion.setSelected,
+                onDelete: (job) => setDeleteTarget([job]),
+              }}
+            />
+          )}
+          {matches.length > PAGE_SIZE && (
+            <Pagination label="Result pages" page={currentPage} pageSize={PAGE_SIZE} total={matches.length} onPage={setPage} />
+          )}
         </>
       )}
-
-      {cancelTarget && (
-        <ConfirmDialog
-          title="Cancel this analysis?"
-          message={`Processing of ${cancelTarget.filename} will stop and any partial results will be discarded.`}
-          confirmLabel="Cancel analysis"
-          onConfirm={() => {
-            const job = cancelTarget;
-            setCancelTarget(null);
-            void doCancel(job);
-          }}
-          onClose={() => setCancelTarget(null)}
-        />
-      )}
-      {deleteTarget && (
-        <ConfirmDialog
-          title={deleteTarget.kind === "one" ? "Delete this analysis?" : `Delete ${selectedIds.length} analyses?`}
-          message={`${
-            deleteTarget.kind === "one" ? deleteTarget.job.filename : `${selectedIds.length} analyses`
-          }: results, history events, and the annotated video will be permanently deleted. This cannot be undone.`}
-          confirmLabel="Delete permanently"
-          onConfirm={() => void doDelete()}
-          onClose={() => setDeleteTarget(null)}
-        />
-      )}
+      {dialogs}
     </section>
   );
 }

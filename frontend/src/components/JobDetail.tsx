@@ -1,174 +1,259 @@
-import { useState } from "react";
-import type { FormEvent } from "react";
-import { Icon } from "./Icon";
-import { Timeline } from "./Timeline";
+import { useRef, useState } from "react";
+import type { CSSProperties, FormEvent } from "react";
 import { analysisVideoUrl, sendFeedback } from "../api";
 import { behaviorLabel } from "../lib/behaviors";
+import { formatClock, formatEventTime } from "../lib/format";
 import type { AnalysisJob, Verdict } from "../types";
+import { Icon } from "./Icon";
+import { StatusBadge, active } from "./JobStatus";
+import { ResultEvents } from "./ResultEvents";
 import { StateView } from "./StateView";
 
-export const STATUS_LABEL: Record<string, string> = {
-  queued: "Queued",
-  processing: "Processing",
-  done: "Done",
-  failed: "Failed",
-  cancelled: "Cancelled",
-};
-
-export function active(job: AnalysisJob): boolean {
-  return job.status === "queued" || job.status === "processing";
-}
-
-export function when(iso?: string | null): string {
-  return iso ? iso.replace("T", " ").replace(/\+.*$/, "").replace("Z", "") : "";
-}
-
-export function StatusBadge({ status }: { status: string }) {
-  return <span className={`status-badge status-${status}`}>{STATUS_LABEL[status] ?? status}</span>;
-}
-
+/** One analyzed video: the annotated replay next to what was detected, and the owner's feedback. */
 export function JobDetail({
   job,
   onCancel,
   onDelete,
 }: {
   job: AnalysisJob;
-  onCancel?: (job: AnalysisJob) => void;
-  onDelete?: (job: AnalysisJob) => void;
+  onCancel: (job: AnalysisJob) => void;
+  onDelete: (job: AnalysisJob) => void;
 }) {
   const [given, setGiven] = useState<Record<string, Verdict>>({});
-  const [atS, setAtS] = useState("");
+  const [verdictError, setVerdictError] = useState<string | null>(null);
+  const [atS, setAtS] = useState("0.0");
   const [note, setNote] = useState("");
-  const [message, setMessage] = useState("");
-  const canReview = job.status === "done" && job.feedback !== undefined;
+  const [sending, setSending] = useState(false);
+  const [report, setReport] = useState<{ text: string; error: boolean } | null>(null);
+  const [position, setPosition] = useState<number | null>(null);
+  const [ratio, setRatio] = useState(16 / 9);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
-  async function send(body: Parameters<typeof sendFeedback>[1]): Promise<boolean> {
-    try {
-      const { frame } = await sendFeedback(job.id, body);
-      setMessage(frame ? "Feedback saved." : "Saved without a frame: the source video is not available.");
-      return true;
-    } catch (err) {
-      setMessage(err instanceof Error ? err.message : "Could not save feedback");
-      return false;
-    }
-  }
+  const events = job.events ?? [];
+  const verdicts = { ...job.feedback, ...given };
+  const checked = events.filter((_, i) => verdicts[i]).length;
+  const canReview = job.status === "done" && job.feedback !== undefined; // only sent to the owner
+  const hasVideo = !!job.output_storage_path && !videoFailed;
 
   async function rate(index: number, verdict: Verdict): Promise<void> {
-    if (await send({ verdict, index })) setGiven((g) => ({ ...g, [index]: verdict }));
+    try {
+      await sendFeedback(job.id, { verdict, index });
+      setGiven((g) => ({ ...g, [index]: verdict }));
+      setVerdictError(null);
+    } catch (err) {
+      setVerdictError(err instanceof Error ? err.message : "Could not save feedback");
+    }
   }
 
   async function reportMissed(e: FormEvent): Promise<void> {
     e.preventDefault();
-    if (await send({ verdict: "missed", time_s: Number(atS), note })) setNote("");
+    if (sending) return;
+    setSending(true);
+    try {
+      const { frame } = await sendFeedback(job.id, { verdict: "missed", time_s: Number(atS), note });
+      setReport({
+        text: frame
+          ? `Saved “${note}” with the frame at ${atS} s.`
+          : `Saved “${note}”, but without a picture: the original video is not available.`,
+        error: false,
+      });
+      setNote("");
+    } catch (err) {
+      setReport({ text: err instanceof Error ? err.message : "Could not save the report", error: true });
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function seek(seconds: number): void {
+    const video = videoRef.current;
+    if (!video) return;
+    video.currentTime = seconds;
+    void video.play().catch(() => undefined); // still shows the right frame
+  }
+
+  function follow(video: HTMLVideoElement): void {
+    setPosition(video.currentTime);
+    setAtS(video.currentTime.toFixed(1));
   }
 
   return (
-    <div className="job-detail">
-      <div className="events-head">
-        <div>
-          <h3>{job.filename}</h3>
-          <span className="log-subtitle">
-            {when(job.created_at)}
-            {job.summary
-              ? ` · ${job.summary.frames_processed} frame · ${job.summary.duration_s.toFixed(1)} s analyzed`
-              : ` · progress ${job.progress}%`}
+    <div className="result-view">
+      <div className="result-head">
+        <a className="link-btn" href="#/results">
+          <Icon name="chevronLeft" size={16} />
+          All results
+        </a>
+        <div className="result-title">
+          <div>
+            <h2>{job.filename}</h2>
+            <span className="log-subtitle">
+              {job.created_at && formatEventTime(job.created_at)}
+              {job.summary &&
+                ` · ${formatClock(job.summary.duration_s)} long · ${job.summary.frames_processed} frames analyzed`}
+            </span>
+          </div>
+          <span className="events-actions">
+            <StatusBadge status={job.status} />
+            {active(job) ? (
+              <button type="button" className="secondary-btn tone tone-amber" onClick={() => onCancel(job)}>
+                <Icon name="ban" size={16} />
+                Cancel
+              </button>
+            ) : (
+              <button type="button" className="danger-btn" onClick={() => onDelete(job)}>
+                <Icon name="trash" size={16} />
+                Delete
+              </button>
+            )}
           </span>
         </div>
-        <span className="events-actions">
-          <StatusBadge status={job.status} />
-          {active(job) && onCancel && (
-            <button type="button" className="secondary-btn tone tone-amber" onClick={() => onCancel(job)}>
-              <Icon name="ban" size={16} />
-              Cancel
-            </button>
-          )}
-          {!active(job) && onDelete && (
-            <button type="button" className="danger-btn" onClick={() => onDelete(job)}>
-              <Icon name="trash" size={16} />
-              Delete
-            </button>
-          )}
-        </span>
       </div>
+
       {active(job) && (
-        <div
-          className="progress"
-          role="progressbar"
-          aria-label="Analysis progress"
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={job.progress}
-        >
-          <div className="progress-fill" style={{ width: `${job.progress}%` }} />
+        <div className="upload-card">
+          <div className="upload-card-head">
+            <strong>{job.status === "queued" ? "Waiting for its turn" : "Analyzing the video"}</strong>
+            <span>{job.progress}%</span>
+          </div>
+          <div
+            className="progress"
+            role="progressbar"
+            aria-label="Analysis progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={job.progress}
+          >
+            <div className="progress-fill" style={{ width: `${job.progress}%` }} />
+          </div>
+          <span className="job-note">The result appears here when it is done. You can leave this page.</span>
         </div>
       )}
-      {job.status === "done" && job.output_storage_path && (
-        <video
-          className="job-video"
-          src={analysisVideoUrl(job.id)}
-          controls
-          preload="metadata"
-          onPause={(e) => setAtS(e.currentTarget.currentTime.toFixed(1))}
-        />
+      {job.status === "failed" && (
+        <StateView kind="error" title="Analysis failed" description={job.error || "The server gave no reason."} />
       )}
-      {job.status === "done" && !job.output_storage_path && (
-        <StateView
-          kind="empty"
-          size="sm"
-          icon="film"
-          title="No annotated video"
-          description="This job finished, but no annotated output video was saved for it."
-        />
+      {job.status === "cancelled" && (
+        <StateView kind="empty" bare icon="ban" title="This analysis was cancelled" description="No results were kept." />
       )}
-      {job.error && <StateView kind="error" size="sm" title="Analysis failed" description={job.error} />}
-      {job.summary && (
-        <div className="summary-chips">
-          {Object.entries(job.summary.by_behavior).map(([behavior, agg]) => (
-            <span key={behavior} className="behavior-badge">
-              {behaviorLabel(behavior)} × {agg.count} · {agg.duration_s.toFixed(1)}s
-            </span>
-          ))}
-          {Object.keys(job.summary.by_behavior).length === 0 && (
-            <StateView
-              kind="empty"
-              size="sm"
-              icon="check"
-              title="No behaviors detected"
-              description="The recording was analyzed and nothing was flagged."
-            />
-          )}
+
+      {job.status === "done" && (
+        <div className="result-grid">
+          <div className="result-main">
+            {hasVideo ? (
+              <video
+                ref={videoRef}
+                className="result-video"
+                style={{ "--ratio": ratio } as CSSProperties}
+                src={analysisVideoUrl(job.id)}
+                controls
+                playsInline
+                preload="metadata"
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  if (v.videoWidth > 0) setRatio(v.videoWidth / v.videoHeight);
+                }}
+                onTimeUpdate={(e) => follow(e.currentTarget)}
+                onError={() => setVideoFailed(true)}
+              />
+            ) : (
+              <StateView
+                kind="empty"
+                bare
+                icon="film"
+                title={videoFailed ? "Couldn't load the annotated video" : "No annotated video"}
+                description={
+                  videoFailed
+                    ? "The detections are still listed here. Reload the page to try the video again."
+                    : "The analysis finished, but no video was saved for it."
+                }
+              />
+            )}
+
+            {canReview && (
+              <form className="report-card" onSubmit={(e) => void reportMissed(e)}>
+                <h3>Did it miss something?</h3>
+                <p className="job-note">
+                  {hasVideo ? "Stop the video at that moment and describe what you see. " : "Say when it happened and what it was. "}
+                  Your report is saved with that frame as training material. It does not change this result.
+                </p>
+                <div className="report-fields">
+                  <label>
+                    At second
+                    <input type="number" min="0" step="0.1" required value={atS} onChange={(e) => setAtS(e.target.value)} />
+                  </label>
+                  <label>
+                    What happened
+                    <input
+                      value={note}
+                      maxLength={300}
+                      required
+                      placeholder="e.g. phone on the front desk"
+                      onFocus={() => videoRef.current?.pause()} // keeps the time on this moment while typing
+                      onChange={(e) => setNote(e.target.value)}
+                    />
+                  </label>
+                  <button type="submit" className="secondary-btn" disabled={sending}>
+                    {sending ? "Saving…" : "Report missed"}
+                  </button>
+                </div>
+                {report && (
+                  <p className={report.error ? "setup-message is-error" : "setup-message"} role="status">
+                    {report.text}
+                  </p>
+                )}
+              </form>
+            )}
+          </div>
+
+          <div className="result-side">
+            <div className="setup-side-head">
+              <h3>Detections</h3>
+              <span className="logs-tab-count">{events.length}</span>
+              {canReview && events.length > 0 && (
+                <span className="job-note result-checked">
+                  {checked} of {events.length} checked
+                </span>
+              )}
+            </div>
+            {job.summary && events.length > 0 && (
+              <dl className="result-totals">
+                {Object.entries(job.summary.by_behavior).map(([behavior, { count, duration_s }]) => (
+                  <div key={behavior}>
+                    <dt>{behaviorLabel(behavior)}</dt>
+                    <dd>
+                      {count}× <span>{duration_s.toFixed(1)}s in total</span>
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+            {verdictError && (
+              <p className="setup-message is-error" role="alert">
+                {verdictError}
+              </p>
+            )}
+            {events.length === 0 ? (
+              <StateView
+                kind="empty"
+                size="sm"
+                bare
+                icon="check"
+                title="No behaviors detected"
+                description="The recording was analyzed and nothing was flagged."
+              />
+            ) : (
+              <ResultEvents
+                events={events}
+                position={position}
+                onSeek={hasVideo ? seek : undefined}
+                verdicts={verdicts}
+                onVerdict={canReview ? (i, v) => void rate(i, v) : undefined}
+              />
+            )}
+          </div>
         </div>
       )}
-      {job.events && job.events.length > 0 && job.summary && (
-        <Timeline
-          events={job.events}
-          totalS={job.summary.duration_s}
-          verdicts={{ ...job.feedback, ...given }}
-          onVerdict={canReview ? (i, v) => void rate(i, v) : undefined}
-        />
-      )}
-      {canReview && (
-        <form className="missed-form" onSubmit={(e) => void reportMissed(e)}>
-          <label>
-            At second
-            <input type="number" min="0" step="0.1" required value={atS} onChange={(e) => setAtS(e.target.value)} />
-          </label>
-          <label>
-            Missed something? (pause the video there)
-            <input
-              value={note}
-              maxLength={300}
-              required
-              placeholder="e.g. phone on the front desk"
-              onChange={(e) => setNote(e.target.value)}
-            />
-          </label>
-          <button type="submit" className="secondary-btn">
-            Report missed
-          </button>
-        </form>
-      )}
-      <p className="muted small" role="status">{message}</p>
     </div>
   );
 }

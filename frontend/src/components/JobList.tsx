@@ -1,5 +1,7 @@
-import { StatusBadge, active } from "./JobDetail";
+import type { Dispatch, SetStateAction } from "react";
+import { StatusBadge, active } from "./JobStatus";
 import { Icon, type IconName } from "./Icon";
+import { SelectBox } from "./LogTableParts";
 import { behaviorLabel } from "../lib/behaviors";
 import { formatEventTime } from "../lib/format";
 import type { AnalysisJob } from "../types";
@@ -50,11 +52,37 @@ function Outcome({ job }: { job: AnalysisJob }) {
 }
 
 /** Uploaded videos with their progress. Each row opens its result. */
-export function JobList({ jobs, onCancel }: { jobs: AnalysisJob[]; onCancel: (job: AnalysisJob) => void }) {
+export function JobList({
+  jobs,
+  onCancel,
+  manage,
+}: {
+  jobs: AnalysisJob[];
+  onCancel: (job: AnalysisJob) => void;
+  /** Adds a select box and a delete button to each row. */
+  manage?: {
+    selected: Set<string>;
+    onSelect: Dispatch<SetStateAction<Set<string>>>;
+    onDelete: (job: AnalysisJob) => void;
+  };
+}) {
   return (
-    <ul className="job-list">
+    <ul className={manage ? "job-list is-manage" : "job-list"}>
       {jobs.map((job) => (
-        <li key={job.id} className="job-row analysis-job-item">
+        <li
+          key={job.id}
+          className={`job-row analysis-job-item${manage?.selected.has(job.id) ? " is-selected" : ""}`}
+        >
+          {manage && (
+            <span className="job-select">
+              <SelectBox
+                id={active(job) ? undefined : job.id}
+                label={`Select ${job.filename}`}
+                selected={manage.selected}
+                onSelect={manage.onSelect}
+              />
+            </span>
+          )}
           <span className={`job-icon is-${job.status}`} aria-hidden="true">
             <Icon name={jobIcon(job)} size={20} />
           </span>
@@ -73,9 +101,22 @@ export function JobList({ jobs, onCancel }: { jobs: AnalysisJob[]; onCancel: (jo
                 Cancel
               </button>
             ) : (
-              <span className="job-chevron" aria-hidden="true">
-                <Icon name="chevronRight" size={18} />
-              </span>
+              <>
+                {manage && (
+                  <button
+                    type="button"
+                    className="icon-btn danger"
+                    data-tooltip="Delete result"
+                    aria-label={`Delete ${job.filename}`}
+                    onClick={() => manage.onDelete(job)}
+                  >
+                    <Icon name="trash" size={16} />
+                  </button>
+                )}
+                <span className="job-chevron" aria-hidden="true">
+                  <Icon name="chevronRight" size={18} />
+                </span>
+              </>
             )}
           </span>
         </li>
